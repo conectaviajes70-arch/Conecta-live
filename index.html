@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="es" data-tema="dia">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Conecta – Movilidad</title>
+  <meta name="description" content="Conecta: plataforma de movilidad. Elige tu rol como conductor, tablet del vehículo o pasajero.">
+  <meta name="theme-color" content="#0b5fff">
+  <meta name="color-scheme" content="light dark">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Conecta">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" type="image/png" sizes="192x192" href="assets/icon-192.png">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+  <link rel="stylesheet" href="css/conecta.css">
+  <script>
+    /* Aplica el tema antes del primer pintado para evitar el destello blanco (core.js lo mantiene después). */
+    (function () {
+      try {
+        var p = JSON.parse(localStorage.getItem('conecta:tema') || '"auto"');
+        var h = new Date().getHours();
+        var t = (p === 'dia' || p === 'noche') ? p : ((h >= 19 || h < 6) ? 'noche' : 'dia');
+        document.documentElement.setAttribute('data-tema', t);
+      } catch (e) { /* sin acción */ }
+    })();
+  </script>
+</head>
+<body>
+  <div class="cx-app">
+    <header class="cx-header">
+      <a class="cx-brand" href="./" aria-label="Conecta – inicio">
+        <img src="assets/logo.png" alt="" width="32" height="32">
+        <span>Conecta</span>
+      </a>
+      <span class="cx-header__spacer"></span>
+      <div class="cx-header__actions">
+        <span id="estado-servidor" class="cx-status" data-state="idle" role="status">Comprobando…</span>
+        <button id="btn-tema" class="cx-btn cx-btn--ghost cx-btn--icon" type="button" aria-label="Cambiar entre modo día y noche">🌙</button>
+      </div>
+    </header>
+
+    <main class="cx-main">
+      <section class="cx-hero">
+        <span class="cx-hero__eyebrow">Movilidad conectada</span>
+        <h1>¿Cómo quieres usar Conecta?</h1>
+        <p>Elige tu rol. Cada interfaz funciona de forma independiente y se sincroniza en tiempo real con el resto.</p>
+      </section>
+
+      <nav class="cx-roles" aria-label="Selecciona tu rol">
+        <a class="cx-role cx-role--conductor" id="rol-conductor" href="conductor/">
+          <span class="cx-role__icon" aria-hidden="true">🚗</span>
+          <span class="cx-role__body">
+            <span class="cx-role__title">Conductor</span>
+            <span class="cx-role__desc">Ponte en línea, recibe viajes y gestiona tu servicio.</span>
+          </span>
+          <span class="cx-role__chev" aria-hidden="true">›</span>
+        </a>
+
+        <a class="cx-role cx-role--tablet" id="rol-tablet" href="tablet/">
+          <span class="cx-role__icon" aria-hidden="true">📟</span>
+          <span class="cx-role__body">
+            <span class="cx-role__title">Tablet del vehículo</span>
+            <span class="cx-role__desc">Pantalla de bienvenida con QR para que el pasajero pida su viaje.</span>
+          </span>
+          <span class="cx-role__chev" aria-hidden="true">›</span>
+        </a>
+
+        <a class="cx-role cx-role--pasajero" id="rol-pasajero" href="pasajero/">
+          <span class="cx-role__icon" aria-hidden="true">🧍</span>
+          <span class="cx-role__body">
+            <span class="cx-role__title">Pasajero</span>
+            <span class="cx-role__desc">Solicita un viaje con origen, destino y tu tarifa.</span>
+          </span>
+          <span class="cx-role__chev" aria-hidden="true">›</span>
+        </a>
+      </nav>
+
+      <section id="instalar" class="cx-card cx-install" hidden>
+        <div class="cx-grow">
+          <h3>Instala Conecta</h3>
+          <p id="instalar-texto" class="cx-muted cx-small">Agrégala a tu pantalla de inicio para abrirla como una app.</p>
+        </div>
+        <button id="btn-instalar" class="cx-btn cx-btn--sm" type="button">Instalar</button>
+      </section>
+
+      <section class="cx-card">
+        <h2 class="cx-card__title">¿Quiénes somos?</h2>
+        <p class="cx-muted">
+          Conecta une a conductores y pasajeros de forma simple: el pasajero escanea el código QR de la tablet
+          del vehículo, pide su viaje y el conductor lo recibe al instante. Si el conductor no está disponible,
+          tu solicitud pasa automáticamente a otros conductores en línea.
+        </p>
+      </section>
+    </main>
+
+    <footer class="cx-footer">Conecta · Versión beta</footer>
+  </div>
+
+  <script src="js/core.js"></script>
+  <script src="js/api.js"></script>
+  <script>
+    (function () {
+      'use strict';
+      var Core = window.ConectaCore;
+      var API = window.ConectaAPI;
+
+      /* ---- Tema día / noche ---- */
+      var btnTema = document.getElementById('btn-tema');
+      function pintarBotonTema() {
+        var noche = Core.theme.efectivo() === 'noche';
+        btnTema.textContent = noche ? '☀️' : '🌙';
+        btnTema.setAttribute('aria-label', noche ? 'Cambiar a modo día' : 'Cambiar a modo noche');
+      }
+      Core.theme.init();
+      pintarBotonTema();
+      btnTema.addEventListener('click', function () { Core.theme.toggle(); pintarBotonTema(); });
+
+      /* ---- Sesiones existentes: etiqueta "Sesión activa" ---- */
+      function marcarSesion(rol) {
+        if (!Core.Session.get(rol)) return;
+        var enlace = document.getElementById('rol-' + rol);
+        if (!enlace || enlace.querySelector('.cx-role__tag')) return;
+        var tag = document.createElement('span');
+        tag.className = 'cx-role__tag';
+        tag.textContent = rol === 'tablet' ? 'Vinculada' : 'Sesión activa';
+        enlace.appendChild(tag);
+      }
+      ['conductor', 'tablet', 'pasajero'].forEach(marcarSesion);
+
+      /* ---- Estado del servidor ---- */
+      var estado = document.getElementById('estado-servidor');
+      function fijarEstado(s, texto) { estado.setAttribute('data-state', s); estado.textContent = texto; }
+
+      if (API.getApiUrl().indexOf('TU_DEPLOYMENT_ID') >= 0) {
+        fijarEstado('warn', 'Falta configurar API_URL');
+      } else {
+        API.ping().then(function () {
+          fijarEstado('ok', 'Servidor conectado');
+        }).catch(function (e) {
+          fijarEstado('error', e && e.code === 'SIN_CONEXION' ? 'Sin conexión' : 'Servidor no disponible');
+        });
+      }
+      window.addEventListener('offline', function () { fijarEstado('error', 'Sin conexión'); });
+      window.addEventListener('online', function () {
+        if (API.getApiUrl().indexOf('TU_DEPLOYMENT_ID') >= 0) return;
+        API.ping().then(function () { fijarEstado('ok', 'Servidor conectado'); }).catch(function () { fijarEstado('error', 'Servidor no disponible'); });
+      });
+
+      /* ---- Instalación PWA ---- */
+      var cajaInstalar = document.getElementById('instalar');
+      var btnInstalar = document.getElementById('btn-instalar');
+      var textoInstalar = document.getElementById('instalar-texto');
+      var promptDiferido = null;
+      var yaInstalada = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+
+      window.addEventListener('beforeinstallprompt', function (e) {
+        e.preventDefault();
+        promptDiferido = e;
+        if (!yaInstalada) cajaInstalar.hidden = false;
+      });
+      btnInstalar.addEventListener('click', function () {
+        if (!promptDiferido) return;
+        promptDiferido.prompt();
+        promptDiferido.userChoice.then(function () {
+          promptDiferido = null;
+          cajaInstalar.hidden = true;
+        });
+      });
+      window.addEventListener('appinstalled', function () {
+        cajaInstalar.hidden = true;
+        Core.toast('¡Conecta instalada!', 'success');
+      });
+
+      var esIOS = /iphone|ipad|ipod/i.test(window.navigator.userAgent);
+      if (esIOS && !yaInstalada) {
+        textoInstalar.textContent = 'En Safari toca Compartir y luego “Agregar a pantalla de inicio”.';
+        btnInstalar.hidden = true;
+        cajaInstalar.hidden = false;
+      }
+
+      /* ---- Service Worker ---- */
+      Core.registerSW();
+    })();
+  </script>
+</body>
+</html>
