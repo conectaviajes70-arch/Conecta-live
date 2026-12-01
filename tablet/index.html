@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="es" data-tema="dia">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+  <title>Tablet – Conecta</title>
+  <meta name="description" content="Pantalla de bienvenida en el vehículo: escanea el QR para pedir tu viaje con Conecta.">
+  <meta name="theme-color" content="#0b5fff">
+  <meta name="color-scheme" content="light dark">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Conecta Tablet">
+  <link rel="manifest" href="../manifest.json">
+  <link rel="icon" type="image/png" sizes="192x192" href="../assets/icon-192.png">
+  <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+  <link rel="stylesheet" href="../css/conecta.css">
+  <script>
+    /* Aplica el tema antes del primer pintado (core.js lo mantiene después). */
+    (function () {
+      try {
+        var p = JSON.parse(localStorage.getItem('conecta:tema') || '"auto"');
+        var h = new Date().getHours();
+        var t = (p === 'dia' || p === 'noche') ? p : ((h >= 19 || h < 6) ? 'noche' : 'dia');
+        document.documentElement.setAttribute('data-tema', t);
+      } catch (e) { /* sin acción */ }
+    })();
+  </script>
+</head>
+<body>
+
+  <!-- ===================== VINCULACIÓN (solo la primera vez) ===================== -->
+  <section id="vista-vinculacion" class="cx-standby" hidden>
+    <img src="../assets/logo.png" alt="Conecta" width="96" height="96">
+    <h1>Vincular tablet</h1>
+    <p>Ingresa el ID del conductor o su código de vinculación. Solo se pide una vez.</p>
+
+    <form id="form-vinculo" class="cx-card cx-stack" novalidate>
+      <div class="cx-field">
+        <label class="cx-label" for="codigo">ID o código de vinculación</label>
+        <input id="codigo" class="cx-input" type="text" size="24" autocomplete="off"
+               autocapitalize="characters" autocorrect="off" spellcheck="false" required>
+        <span class="cx-hint">Lo encuentras en la app del conductor, sección “Vincular la tablet”.</span>
+      </div>
+      <p id="vinculo-error" class="cx-error-text" role="alert" hidden></p>
+      <button id="btn-vincular" class="cx-btn cx-btn--lg cx-btn--block" type="submit">Vincular</button>
+    </form>
+
+    <span class="cx-status" data-chip="red" data-state="error" role="status" hidden>Sin conexión · reintentando</span>
+  </section>
+
+  <!-- ===================== ACTIVA: bienvenida + QR (EN_LINEA / OCUPADO) ===================== -->
+  <section id="vista-activa" class="cx-kiosk" hidden>
+    <div class="cx-kiosk__welcome">
+      <div class="cx-row cx-row--between">
+        <span class="cx-brand" data-menu-trigger>
+          <img src="../assets/logo.png" alt="" width="40" height="40">
+          <span>Conecta</span>
+        </span>
+        <div class="cx-row">
+          <span class="cx-status" data-chip="red" data-state="error" role="status" hidden>Sin conexión · reintentando</span>
+          <span class="cx-status" data-chip="pantalla" data-state="warn" role="status" hidden>Toca la pantalla para mantenerla encendida</span>
+        </div>
+      </div>
+
+      <span class="cx-hero__eyebrow">Bienvenido a bordo</span>
+      <h1>¡Viaja con Conecta!</h1>
+      <p class="cx-kiosk__lead">Pide tu viaje desde tu celular en unos segundos.</p>
+
+      <div class="cx-driver-card">
+        <div id="t-avatar" class="cx-avatar" aria-hidden="true">C</div>
+        <div class="cx-grow">
+          <div class="cx-row cx-row--between">
+            <div id="t-nombre" class="cx-driver-card__name">Conductor</div>
+            <span id="t-badge" class="cx-badge cx-badge--en_linea">Disponible</span>
+          </div>
+          <div id="t-auto" class="cx-driver-card__meta"></div>
+          <div class="cx-driver-card__stats">
+            <div class="cx-stat">
+              <span id="t-record" class="cx-stat__value">0</span>
+              <span class="cx-stat__label">Viajes realizados</span>
+            </div>
+            <div class="cx-stat">
+              <span id="t-calif" class="cx-stat__value cx-stars">0.0 ★</span>
+              <span class="cx-stat__label">Calificación</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="cx-card cx-card--soft">
+        <h3 class="cx-card__title">¿Quiénes somos?</h3>
+        <p class="cx-kiosk__about cx-muted">
+          Conecta une a conductores y pasajeros de forma simple y segura. Escanea el código QR, solicita tu viaje
+          con origen, destino y tu tarifa, y tu conductor lo recibe al instante.
+        </p>
+      </div>
+    </div>
+
+    <div class="cx-kiosk__side">
+      <div id="qr" class="cx-qr" role="img" aria-label="Código QR para pedir tu viaje"></div>
+      <p class="cx-kiosk__cta">Escanea el código para pedir tu viaje</p>
+      <p id="kiosk-nota" class="cx-muted cx-small cx-center" hidden>
+        Este vehículo está en un viaje ahora. Tu solicitud llegará a otro conductor en línea.
+      </p>
+    </div>
+  </section>
+
+  <!-- ===================== REPOSO: vehículo fuera de servicio (DESCONECTADO) ===================== -->
+  <section id="vista-reposo" class="cx-standby cx-standby--breathe" hidden>
+    <img src="../assets/logo.png" alt="Conecta" width="128" height="128" data-menu-trigger>
+    <h1>Vehículo fuera de servicio</h1>
+    <p>Volveremos pronto. ¡Gracias por tu paciencia!</p>
+    <div class="cx-row">
+      <span class="cx-status" data-chip="red" data-state="error" role="status" hidden>Sin conexión · reintentando</span>
+      <span class="cx-status" data-chip="pantalla" data-state="warn" role="status" hidden>Toca la pantalla para mantenerla encendida</span>
+    </div>
+  </section>
+
+  <!-- ===================== AJUSTES (mantén presionado el logo ~2 s) ===================== -->
+  <section id="vista-menu" class="cx-standby" hidden>
+    <img src="../assets/logo.png" alt="" width="72" height="72">
+    <h1>Ajustes de la tablet</h1>
+    <div class="cx-card cx-stack">
+      <p id="menu-info" class="cx-muted"></p>
+      <p id="menu-pantalla" class="cx-muted cx-small"></p>
+      <button id="btn-fullscreen" class="cx-btn cx-btn--soft cx-btn--block" type="button">Pantalla completa</button>
+      <button id="btn-tema" class="cx-btn cx-btn--soft cx-btn--block" type="button">Cambiar modo día / noche</button>
+      <button id="btn-actualizar" class="cx-btn cx-btn--soft cx-btn--block" type="button">Actualizar ahora</button>
+      <button id="btn-desvincular" class="cx-btn cx-btn--danger cx-btn--block" type="button">Desvincular tablet</button>
+      <button id="btn-cerrar-menu" class="cx-btn cx-btn--ghost cx-btn--block" type="button">Volver</button>
+    </div>
+  </section>
+
+  <script src="../js/core.js"></script>
+  <script src="../js/api.js"></script>
+  <script src="../js/tablet.js"></script>
+</body>
+</html>
