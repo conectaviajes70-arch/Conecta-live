@@ -16,7 +16,7 @@
   // También puede definirse sin editar este archivo con:
   //   window.CONECTA_API_URL = '...'   (antes de cargar api.js)
   //   ConectaAPI.setApiUrl('...')      (se guarda en localStorage)
-  var API_URL = 'https://script.google.com/macros/s/TU_DEPLOYMENT_ID/exec';
+  var API_URL = 'https://script.google.com/macros/s/AKfycbws1nTziWMDypRjzeTqIimeuRv256b3P_LSF9ETkwTmCXFWXPErA1Icq5Ik3QrgzWY9/exec';
   var TIMEOUT_MS = 20000;
   var STORAGE_KEY = 'conecta:api_url';
   /* ============================================================= */
