@@ -12,7 +12,7 @@
  */
 'use strict';
 
-const VERSION = 'v1.2.0';
+const VERSION = 'v1.3.0';
 const PREFIX = 'conecta-';
 const STATIC_CACHE = PREFIX + 'static-' + VERSION;
 const PAGES_CACHE = PREFIX + 'pages-' + VERSION;
