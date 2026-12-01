@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="es" data-tema="dia">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Pasajero – Conecta</title>
+  <meta name="description" content="Pide tu viaje con Conecta: indica origen, destino y tu tarifa, y sigue el estado en tiempo real.">
+  <meta name="theme-color" content="#0b5fff">
+  <meta name="color-scheme" content="light dark">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Conecta">
+  <link rel="manifest" href="../manifest.json">
+  <link rel="icon" type="image/png" sizes="192x192" href="../assets/icon-192.png">
+  <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+  <link rel="stylesheet" href="../css/conecta.css">
+  <script>
+    /* Aplica el tema antes del primer pintado (core.js lo mantiene después). */
+    (function () {
+      try {
+        var p = JSON.parse(localStorage.getItem('conecta:tema') || '"auto"');
+        var h = new Date().getHours();
+        var t = (p === 'dia' || p === 'noche') ? p : ((h >= 19 || h < 6) ? 'noche' : 'dia');
+        document.documentElement.setAttribute('data-tema', t);
+      } catch (e) { /* sin acción */ }
+    })();
+  </script>
+</head>
+<body>
+  <div class="cx-app">
+    <header class="cx-header">
+      <a class="cx-brand" href="../" aria-label="Conecta – inicio">
+        <img src="../assets/logo.png" alt="" width="32" height="32">
+        <span>Conecta</span>
+      </a>
+      <span class="cx-header__spacer"></span>
+      <div class="cx-header__actions">
+        <span id="chip-red" class="cx-status" data-state="error" role="status" hidden>Sin conexión</span>
+        <button id="btn-tema" class="cx-btn cx-btn--ghost cx-btn--icon" type="button" aria-label="Cambiar entre modo día y noche">🌙</button>
+        <button id="btn-salir" class="cx-btn cx-btn--ghost cx-btn--sm" type="button" hidden>Salir</button>
+      </div>
+    </header>
+
+    <main class="cx-main">
+
+      <!-- Conductor del QR (solo si la URL trae ?driver_id=) -->
+      <section id="card-conductor" class="cx-card cx-card--soft cx-stack" hidden>
+        <div class="cx-row">
+          <div id="c-avatar" class="cx-avatar" aria-hidden="true">C</div>
+          <div class="cx-stack-sm cx-grow">
+            <span class="cx-small cx-muted">Viajarás con</span>
+            <h3 id="c-nombre">Tu conductor</h3>
+            <span id="c-meta" class="cx-small cx-muted"></span>
+          </div>
+          <span id="c-badge" class="cx-badge" hidden></span>
+        </div>
+        <p id="c-nota" class="cx-small cx-muted" hidden></p>
+      </section>
+
+      <!-- ===================== CARGANDO ===================== -->
+      <section id="vista-cargando" class="cx-empty" hidden>Cargando…</section>
+
+      <!-- ===================== ACCESO: registro rápido / login ===================== -->
+      <section id="vista-acceso" class="cx-stack" hidden>
+        <div class="cx-hero">
+          <span class="cx-hero__eyebrow">Pasajero</span>
+          <h1>Pide tu viaje</h1>
+          <p>Crea tu cuenta en segundos o entra con tu teléfono y PIN. Quedará guardada en este dispositivo para tus próximos viajes.</p>
+        </div>
+
+        <div class="cx-card cx-stack">
+          <div class="cx-tabs" role="tablist" aria-label="Acceso">
+            <button id="tab-registro" class="cx-tab" type="button" role="tab" aria-selected="true">Crear cuenta</button>
+            <button id="tab-login" class="cx-tab" type="button" role="tab" aria-selected="false">Ya tengo cuenta</button>
+          </div>
+
+          <form id="form-acceso" class="cx-stack" novalidate>
+            <div id="campo-nombre" class="cx-field">
+              <label class="cx-label" for="a-nombre">Nombre</label>
+              <input id="a-nombre" class="cx-input" type="text" autocomplete="name" maxlength="60">
+            </div>
+            <div class="cx-field">
+              <label class="cx-label" for="a-telefono">Teléfono</label>
+              <input id="a-telefono" class="cx-input" type="tel" inputmode="tel" autocomplete="tel" maxlength="20" required>
+            </div>
+            <div class="cx-field">
+              <label class="cx-label" for="a-pin">PIN o contraseña</label>
+              <input id="a-pin" class="cx-input" type="password" autocomplete="new-password" maxlength="32" required>
+              <span id="a-pin-hint" class="cx-hint">Mínimo 4 caracteres.</span>
+            </div>
+            <p id="acceso-error" class="cx-error-text" role="alert" hidden></p>
+            <button id="btn-acceso" class="cx-btn cx-btn--lg cx-btn--block" type="submit">Crear cuenta y continuar</button>
+          </form>
+        </div>
+      </section>
+
+      <!-- ===================== SOLICITUD ===================== -->
+      <section id="vista-solicitud" class="cx-stack" hidden>
+        <div class="cx-hero">
+          <span class="cx-hero__eyebrow" id="saludo">Hola</span>
+          <h1>¿A dónde vas?</h1>
+          <p>Indica de dónde sales, a dónde llegas y cuánto ofreces por el viaje.</p>
+        </div>
+
+        <form id="form-viaje" class="cx-card cx-stack" novalidate>
+          <div class="cx-field">
+            <label class="cx-label" for="s-origen">Origen</label>
+            <input id="s-origen" class="cx-input" type="text" autocomplete="street-address" maxlength="200" placeholder="Calle, colonia o referencia" required>
+            <button id="btn-ubicacion" class="cx-btn cx-btn--soft cx-btn--sm" type="button">📍 Usar mi ubicación</button>
+          </div>
+          <div class="cx-field">
+            <label class="cx-label" for="s-destino">Destino</label>
+            <input id="s-destino" class="cx-input" type="text" maxlength="200" placeholder="¿A dónde quieres llegar?" required>
+          </div>
+          <div class="cx-field">
+            <label class="cx-label" for="s-tarifa">Tu oferta de tarifa</label>
+            <input id="s-tarifa" class="cx-input" type="number" inputmode="decimal" step="any" min="1" placeholder="Ej. 150" required>
+            <span class="cx-hint">Es la tarifa estimada que ofreces; el conductor decide si la acepta.</span>
+          </div>
+          <p id="solicitud-error" class="cx-error-text" role="alert" hidden></p>
+          <button id="btn-solicitar" class="cx-btn cx-btn--lg cx-btn--block" type="submit">Solicitar viaje</button>
+        </form>
+
+        <section id="sec-historial" class="cx-stack-sm" hidden>
+          <h2>Tus viajes recientes</h2>
+          <ul id="lista-historial" class="cx-list"></ul>
+        </section>
+      </section>
+
+      <!-- ===================== SEGUIMIENTO DEL VIAJE ===================== -->
+      <section id="vista-viaje" class="cx-stack" hidden>
+        <div class="cx-card cx-stack">
+          <div class="cx-row cx-row--between">
+            <span id="v-badge" class="cx-badge cx-badge--pendiente_directo">Esperando</span>
+            <div id="v-ring" class="cx-countdown" role="timer" aria-label="Segundos para que el conductor responda" hidden>
+              <span id="v-ring-txt">30</span>
+            </div>
+          </div>
+          <h2 id="v-titulo">Enviando tu solicitud…</h2>
+          <p id="v-texto" class="cx-muted"></p>
+        </div>
+
+        <div id="v-conductor" class="cx-card cx-stack" hidden>
+          <div class="cx-row">
+            <div id="v-c-avatar" class="cx-avatar" aria-hidden="true">C</div>
+            <div class="cx-stack-sm cx-grow">
+              <h3 id="v-c-nombre">Conductor</h3>
+              <span id="v-c-meta" class="cx-small cx-muted"></span>
+              <span id="v-c-estrellas" class="cx-stars"></span>
+            </div>
+          </div>
+          <a id="v-c-llamar" class="cx-btn cx-btn--soft cx-btn--block" href="#" hidden>📞 Llamar al conductor</a>
+        </div>
+
+        <div class="cx-trip">
+          <div class="cx-trip__route">
+            <span class="cx-trip__dot"></span>
+            <span><span class="cx-small cx-muted">Origen</span><br><span id="v-origen" class="cx-strong"></span></span>
+            <span class="cx-trip__dot cx-trip__dot--dest"></span>
+            <span><span class="cx-small cx-muted">Destino</span><br><span id="v-destino" class="cx-strong"></span></span>
+          </div>
+          <div class="cx-row cx-row--between">
+            <span class="cx-small cx-muted">Tarifa ofrecida</span>
+            <span id="v-tarifa" class="cx-trip__fare"></span>
+          </div>
+        </div>
+
+        <button id="btn-cancelar" class="cx-btn cx-btn--danger cx-btn--lg cx-btn--block" type="button">Cancelar viaje</button>
+      </section>
+
+      <!-- ===================== RESULTADO ===================== -->
+      <section id="vista-resultado" class="cx-stack" hidden>
+        <div class="cx-card cx-stack cx-center">
+          <h1 id="r-titulo">Viaje terminado</h1>
+          <p id="r-texto" class="cx-muted"></p>
+        </div>
+        <div class="cx-trip">
+          <div class="cx-trip__route">
+            <span class="cx-trip__dot"></span>
+            <span><span class="cx-small cx-muted">Origen</span><br><span id="r-origen" class="cx-strong"></span></span>
+            <span class="cx-trip__dot cx-trip__dot--dest"></span>
+            <span><span class="cx-small cx-muted">Destino</span><br><span id="r-destino" class="cx-strong"></span></span>
+          </div>
+          <div class="cx-row cx-row--between">
+            <span id="r-conductor" class="cx-small cx-muted"></span>
+            <span id="r-tarifa" class="cx-trip__fare"></span>
+          </div>
+        </div>
+        <button id="btn-nuevo" class="cx-btn cx-btn--lg cx-btn--block" type="button">Pedir otro viaje</button>
+      </section>
+
+    </main>
+
+    <footer class="cx-footer">Conecta · Pasajero</footer>
+  </div>
+
+  <script src="../js/core.js"></script>
+  <script src="../js/api.js"></script>
+  <script src="../js/pasajero.js"></script>
+</body>
+</html>
