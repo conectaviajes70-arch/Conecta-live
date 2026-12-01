@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="es" data-tema="dia">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Conductor – Conecta</title>
+  <meta name="description" content="Interfaz del conductor de Conecta: ponte en línea, recibe y gestiona viajes.">
+  <meta name="theme-color" content="#0b5fff">
+  <meta name="color-scheme" content="light dark">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Conecta Conductor">
+  <link rel="manifest" href="../manifest.json">
+  <link rel="icon" type="image/png" sizes="192x192" href="../assets/icon-192.png">
+  <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+  <link rel="stylesheet" href="../css/conecta.css">
+  <script>
+    /* Aplica el tema antes del primer pintado (core.js lo mantiene después). */
+    (function () {
+      try {
+        var p = JSON.parse(localStorage.getItem('conecta:tema') || '"auto"');
+        var h = new Date().getHours();
+        var t = (p === 'dia' || p === 'noche') ? p : ((h >= 19 || h < 6) ? 'noche' : 'dia');
+        document.documentElement.setAttribute('data-tema', t);
+      } catch (e) { /* sin acción */ }
+    })();
+  </script>
+</head>
+<body>
+  <div class="cx-app">
+    <header class="cx-header">
+      <a class="cx-brand" href="../" aria-label="Conecta – inicio">
+        <img src="../assets/logo.png" alt="" width="32" height="32">
+        <span>Conductor</span>
+      </a>
+      <span class="cx-header__spacer"></span>
+      <div class="cx-header__actions">
+        <span id="chip-red" class="cx-status" data-state="error" role="status" hidden>Sin conexión</span>
+        <button id="btn-tema" class="cx-btn cx-btn--ghost cx-btn--icon" type="button" aria-label="Cambiar entre modo día y noche">🌙</button>
+        <button id="btn-salir" class="cx-btn cx-btn--ghost cx-btn--sm" type="button" hidden>Salir</button>
+      </div>
+    </header>
+
+    <main class="cx-main">
+
+      <!-- ===================== LOGIN ===================== -->
+      <section id="vista-login" class="cx-stack" hidden>
+        <div class="cx-hero">
+          <span class="cx-hero__eyebrow">Zona de conductores</span>
+          <h1>Inicia sesión</h1>
+          <p>Entra con tu ID o teléfono y tu PIN para ponerte en línea y recibir viajes.</p>
+        </div>
+
+        <form id="form-login" class="cx-card cx-stack" novalidate>
+          <div class="cx-field">
+            <label class="cx-label" for="login-ident">ID o teléfono</label>
+            <input id="login-ident" class="cx-input" name="username" type="text" autocomplete="username"
+                   autocapitalize="characters" autocorrect="off" spellcheck="false" required>
+          </div>
+          <div class="cx-field">
+            <label class="cx-label" for="login-pin">PIN</label>
+            <input id="login-pin" class="cx-input" name="password" type="password" autocomplete="current-password" required>
+          </div>
+          <p id="login-error" class="cx-error-text" role="alert" hidden></p>
+          <button id="btn-login" class="cx-btn cx-btn--lg cx-btn--block" type="submit">Entrar</button>
+        </form>
+      </section>
+
+      <!-- ===================== PANEL ===================== -->
+      <section id="vista-panel" class="cx-stack" hidden>
+
+        <!-- Estado y switch En línea / Desconectado -->
+        <section class="cx-card cx-stack">
+          <div class="cx-row cx-row--between">
+            <div class="cx-stack-sm">
+              <span class="cx-small cx-muted">Conductor</span>
+              <h2 id="saludo">Hola</h2>
+            </div>
+            <span id="badge-estado" class="cx-badge cx-badge--desconectado">Desconectado</span>
+          </div>
+
+          <label class="cx-switch cx-switch--lg" for="sw-linea">
+            <input id="sw-linea" type="checkbox" role="switch">
+            <span class="cx-switch__track"></span>
+            <span id="sw-texto">Desconectado</span>
+          </label>
+          <p id="estado-hint" class="cx-hint"></p>
+
+          <div id="aviso-sonido" class="cx-card cx-card--soft cx-row cx-row--between" hidden>
+            <span class="cx-small">🔔 Toca para activar el sonido de las alertas.</span>
+            <button id="btn-sonido" class="cx-btn cx-btn--sm" type="button">Activar sonido</button>
+          </div>
+        </section>
+
+        <!-- Alertas prioritarias: viajes directos (30 s para aceptar) -->
+        <section id="sec-directos" class="cx-stack-sm" hidden>
+          <h2>🔔 Viaje para ti</h2>
+          <ul id="lista-directos" class="cx-list"></ul>
+        </section>
+
+        <!-- Viaje activo -->
+        <section id="sec-activo" class="cx-stack-sm" hidden>
+          <h2>Viaje activo</h2>
+          <div id="activo-cont"></div>
+        </section>
+
+        <!-- Pool general -->
+        <section id="sec-pool" class="cx-stack-sm" hidden>
+          <div class="cx-row cx-row--between">
+            <h2>Viajes disponibles</h2>
+            <span id="pool-count" class="cx-badge cx-badge--pool_general">0</span>
+          </div>
+          <ul id="lista-pool" class="cx-list"></ul>
+          <p id="pool-vacio" class="cx-empty">Por ahora no hay viajes disponibles.</p>
+        </section>
+
+        <!-- Perfil -->
+        <section class="cx-card cx-stack">
+          <div class="cx-row">
+            <div id="perfil-avatar" class="cx-avatar" aria-hidden="true">C</div>
+            <div class="cx-stack-sm cx-grow">
+              <h3 id="perfil-nombre">Conductor</h3>
+              <span id="perfil-auto" class="cx-muted cx-small"></span>
+            </div>
+          </div>
+          <div class="cx-driver-card__stats">
+            <div class="cx-stat">
+              <span id="perfil-record" class="cx-stat__value">0</span>
+              <span class="cx-stat__label">Viajes</span>
+            </div>
+            <div class="cx-stat">
+              <span id="perfil-calif" class="cx-stat__value cx-stars">0.0 ★</span>
+              <span class="cx-stat__label">Calificación</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- Vinculación de tablet -->
+        <section class="cx-card cx-card--soft cx-stack">
+          <h3>Vincular la tablet del vehículo</h3>
+          <p class="cx-muted cx-small">
+            En la tablet abre <strong>Conecta &gt; Tablet</strong> e ingresa este código (o tu ID) una sola vez.
+          </p>
+          <div class="cx-row cx-row--between">
+            <div class="cx-stack-sm">
+              <span class="cx-small cx-muted">Código de vinculación</span>
+              <span id="vinculo-codigo" class="cx-stat__value">------</span>
+              <span class="cx-small cx-muted">ID: <span id="vinculo-id">-</span></span>
+            </div>
+            <button id="btn-copiar" class="cx-btn cx-btn--soft cx-btn--sm" type="button">Copiar código</button>
+          </div>
+        </section>
+      </section>
+    </main>
+
+    <footer class="cx-footer">Conecta · Conductor</footer>
+  </div>
+
+  <script src="../js/core.js"></script>
+  <script src="../js/api.js"></script>
+  <script src="../js/conductor.js"></script>
+</body>
+</html>
