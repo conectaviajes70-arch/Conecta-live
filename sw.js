@@ -1,9 +1,21 @@
+
+sw.js
+100%
 /**
- * Conecta – Service Worker (con soporte para notificaciones de viaje)
+ * Conecta – Service Worker
+ * ---------------------------------------------------------------------------
+ *  - API (Google Apps Script) ......... Network-First  (solo GET; cae a caché si no hay red)
+ *  - Assets estáticos (css/js/img) .... Cache-First + actualización en segundo plano
+ *  - Páginas HTML (navegación) ........ Network-First con timeout y respaldo offline
+ *  - POST y demás métodos ............. nunca se interceptan (van directo a la red)
+ *
+ *  Todas las rutas se resuelven contra el scope del SW, así funciona igual en
+ *  https://usuario.github.io/Conecta-beta-/ que en local.
+ *  Para publicar cambios: sube VERSION (invalida cachés antiguas).
  */
 'use strict';
 
-const VERSION = 'v1.5.0';
+const VERSION = 'v1.0.0';
 const PREFIX = 'conecta-';
 const STATIC_CACHE = PREFIX + 'static-' + VERSION;
 const PAGES_CACHE = PREFIX + 'pages-' + VERSION;
@@ -40,17 +52,21 @@ const PRECACHE_PAGES = [
   'tablet/index.html'
 ].map(abs);
 
+/* ------------------------------ utilidades ------------------------------ */
+
 function esApi(url) {
   const h = url.hostname;
-  return h === '://google.com' || h === '://googleusercontent.com' || h.endsWith('.googleusercontent.com');
+  return h === 'script.google.com' || h === 'script.googleusercontent.com' || h.endsWith('.googleusercontent.com');
 }
 
+/** Clave de caché sin parámetros volátiles (_t) para peticiones API. */
 function claveApi(url) {
   const u = new URL(url.href);
   u.searchParams.delete('_t');
   return new Request(u.href);
 }
 
+/** Clave de caché de páginas sin query (p. ej. /pasajero/?driver_id=X -> /pasajero/). */
 function clavePagina(url) {
   const u = new URL(url.href);
   u.search = '';
@@ -58,6 +74,7 @@ function clavePagina(url) {
   return new Request(u.href);
 }
 
+/** Precarga tolerante: si un archivo aún no existe (fases pendientes) no rompe la instalación. */
 async function precargar(nombreCache, urls) {
   const cache = await caches.open(nombreCache);
   await Promise.allSettled(urls.map(async (u) => {
@@ -78,6 +95,8 @@ function respuestaOffline() {
     headers: { 'Content-Type': 'application/json; charset=utf-8' }
   });
 }
+
+/* ------------------------------ ciclo de vida ------------------------------ */
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -101,23 +120,9 @@ self.addEventListener('message', (event) => {
   if (event.data === 'SKIP_WAITING') self.skipWaiting();
 });
 
-/* Al tocar la notificación emergente de un viaje, trae al frente la pantalla del conductor */
-self.addEventListener('notificationclick', (event) => {
-  event.notification.close();
-  const destino = (event.notification.data && event.notification.data.url) || abs('conductor/');
-  event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((ventanas) => {
-      for (let i = 0; i < ventanas.length; i++) {
-        const w = ventanas[i];
-        if (w.url.indexOf('/conductor') >= 0 && 'focus' in w) {
-          return w.focus();
-        }
-      }
-      if (self.clients.openWindow) return self.clients.openWindow(destino);
-    })
-  );
-});
+/* ------------------------------ estrategias ------------------------------ */
 
+/** Network-First para la API: red primero; si falla, última respuesta buena en caché. */
 async function apiNetworkFirst(request, url) {
   const cache = await caches.open(API_CACHE);
   const clave = claveApi(url);
@@ -139,6 +144,7 @@ async function apiNetworkFirst(request, url) {
   }
 }
 
+/** Cache-First para assets; refresca en segundo plano para que las mejoras lleguen en la siguiente carga. */
 async function assetCacheFirst(request, event) {
   const cache = await caches.open(STATIC_CACHE);
   const guardada = await cache.match(request);
@@ -155,6 +161,7 @@ async function assetCacheFirst(request, event) {
   return res || new Response('', { status: 504, statusText: 'Sin conexión' });
 }
 
+/** Navegación: red primero (con timeout) y respaldo en caché / página de inicio. */
 async function paginaNetworkFirst(request, url) {
   const cache = await caches.open(PAGES_CACHE);
   const clave = clavePagina(url);
@@ -171,6 +178,7 @@ async function paginaNetworkFirst(request, url) {
       red.catch(() => null);
       return guardada;
     }
+    // Sin caché de esa página: si la red tardó pero aún responde, esperamos; si no, inicio offline.
     try {
       return await red;
     } catch (e2) {
@@ -201,4 +209,3 @@ self.addEventListener('fetch', (event) => {
 
   event.respondWith(assetCacheFirst(request, event));
 });
-
