@@ -21,7 +21,6 @@
   };
   const ETIQUETA_VIAJE = { EN_CAMINO: 'Rumbo al pasajero', EN_CURSO: 'En curso' };
 
-  /* ----------------------------- estado local ----------------------------- */
   const S = {
     sesion: null,
     estado: 'DESCONECTADO',
@@ -38,7 +37,6 @@
   const R = {};
   let poller = null;
 
-  /* ------------------------ notificaciones del sistema ------------------------ */
   function pedirPermisoNotificaciones() {
     if (!('Notification' in window)) return;
     if (Notification.permission === 'default') {
@@ -69,7 +67,6 @@
     }
   }
 
-  /* ------------------------------- helpers ------------------------------- */
   function cargarRefs() {
     const mapa = {
       chipRed: 'chip-red', btnTema: 'btn-tema', btnSalir: 'btn-salir',
@@ -171,7 +168,6 @@
 
   function cred() { return S.sesion; }
 
-  /* ----------------------------- perfil y estado ----------------------------- */
   function pintarPerfil(p) {
     if (!p) return;
     setText(R.saludo, 'Hola, ' + String(p.nombre || 'conductor').split(' ')[0]);
@@ -206,8 +202,6 @@
       }
     }
   }
-
-  /* ----------------------------- alertas directas ----------------------------- */
   function sincronizarCuenta(e, segundos) {
     if (segundos === null || segundos === undefined) return;
     const total = Math.max(1, Math.round(S.timeoutMs / 1000));
@@ -242,377 +236,194 @@
       Core.el('div', { class: 'cx-row cx-row--between' }, [
         Core.el('div', { class: 'cx-stack-sm cx-grow' }, [
           Core.el('span', { class: 'cx-badge cx-badge--pendiente_directo', text: 'Para ti' }),
-          nombre,meta]),ring]),ruta.el,tarifa,Core.el('div', { class: 'cx-trip__actions' }, [btnA, btnR])
+          nombre,
+          meta
+        ]),
+        ring
+      ]),
+      ruta.el,
+      tarifa,
+      Core.el('div', { class: 'cx-trip__actions' }, [btnA, btnR])
     ]);
-const e = { el: el, ring: ring, ringTxt: ringTxt, nombre: nombre, meta: meta, ruta: ruta, tarifa: tarifa, btnA: btnA, btnR: btnR, cd: null, deadline: 0 };
-btnA.addEventListener('click', () => ejecutar(btnA, async () => {
-Core.alerta.detener();
-const s = cred();
-await API.aceptarViaje(s.id_conductor, s.pin, v.id_viaje);
-Core.toast('Viaje aceptado. ¡Rumbo al pasajero!', 'success');
-}));
-btnR.addEventListener('click', () => ejecutar(btnR, async () => {
-Core.alerta.detener();
-const s = cred();
-await API.rechazarViaje(s.id_conductor, s.pin, v.id_viaje);
-Core.toast('Viaje rechazado: pasa a otros conductores.', 'info');
-}));
-return e;
-}
-function actualizarDirecto(e, v) {
-setText(e.nombre, v.nombre_pasajero || 'Pasajero');
-if (!e.btnA.disabled) setText(e.meta, 'Solicitado a las ' + Core.fmt.hora(v.creado_en));
-setText(e.ruta.o, v.origen);
-setText(e.ruta.d, v.destino);
-setText(e.tarifa, Core.fmt.moneda(v.tarifa));
-sincronizarCuenta(e, v.segundos_restantes);
-}
-function destruirDirecto(e) { if (e.cd) e.cd.stop(); }
-function renderDirectos(items) {
-reconciliar(R.listaDirectos, directos, items, crearDirecto, actualizarDirecto, destruirDirecto);
-R.secDirectos.hidden = items.length === 0;
-if (items.length > 0) {
-if (!Core.alerta.activa()) Core.alerta.iniciar();
-document.title = '🔔 (' + items.length + ') Viaje para ti';
-items.forEach((v) => {
-if (!S.directosIds.has(v.id_viaje)) {
-const cuerpo = (v.nombre_pasajero || 'Pasajero') + ' · ' + Core.fmt.moneda(v.tarifa) + '\n' + v.origen + ' → ' + v.destino;
-lanzarNotificacionSistema('🔔 ¡Viaje directo para ti!', cuerpo, 'directo-' + v.id_viaje, true);
-}
-});
-} else {
-Core.alerta.detener();
-document.title = TITULO_BASE;
-}
-S.directosIds = new Set(items.map((v) => v.id_viaje));
-}
-/* ----------------------------- pool general ----------------------------- */
-function crearPool(v) {
-const nombre = Core.el('span', { class: 'cx-strong' });
-const meta = Core.el('span', { class: 'cx-small cx-muted' });
-const ruta = crearRuta();
-const tarifa = Core.el('div', { class: 'cx-trip__fare' });
-const btn = Core.el('button', { class: 'cx-btn cx-btn--lg cx-btn--block', type: 'button', text: 'Tomar viaje' });
-const el = Core.el('li', { class: 'cx-trip', 'data-id': v.id_viaje }, [
-Core.el('div', { class: 'cx-row cx-row--between' }, [
-Core.el('div', { class: 'cx-stack-sm cx-grow' }, [nombre, meta]),
-Core.el('span', { class: 'cx-badge cx-badge--pool_general', text: 'Disponible' })
-]),
-ruta.el,
-tarifa,
-Core.el('div', { class: 'cx-trip__actions' }, [btn])
-]);
-btn.addEventListener('click', () => ejecutar(btn, async () => {
-const s = cred();
-await API.tomarViaje(s.id_conductor, s.pin, v.id_viaje);
-Core.toast('¡Viaje tomado! Rumbo al pasajero.', 'success');
-}));
-return { el: el, nombre: nombre, meta: meta, ruta: ruta, tarifa: tarifa, btn: btn };
-}
-function actualizarPool(e, v) {
-setText(e.nombre, v.nombre_pasajero || 'Pasajero');
-setText(e.meta, 'Solicitado ' + hace(v.creado_en) + ' · ' + Core.fmt.hora(v.creado_en));
-setText(e.ruta.o, v.origen);
-setText(e.ruta.d, v.destino);
-setText(e.tarifa, Core.fmt.moneda(v.tarifa));
-}
-function renderPool(items) {
-const visible = S.estado !== 'OCUPADO';
-const lista = visible ? items : [];
-R.secPool.hidden = !visible;
-reconciliar(R.listaPool, pool, lista, crearPool, actualizarPool);
-setText(R.poolCount, lista.length);
-R.poolVacio.hidden = lista.length > 0;
-setText(R.poolVacio, S.estado === 'DESCONECTADO'
-? 'Conéctate para ver los viajes disponibles.'
-: 'Por ahora no hay viajes disponibles. Te avisaremos cuando llegue uno.');
-if (S.estado !== 'EN_LINEA') { S.poolIds = null; return; }
-if (S.poolIds) {
-const nuevos = lista.filter((v) => !S.poolIds.has(v.id_viaje));
-if (nuevos.length) {
-Core.audio.beep(660, 160, 0.3);
-Core.toast(nuevos.length === 1 ? 'Nuevo viaje disponible' : nuevos.length + ' nuevos viajes disponibles', 'info');
-if (document.hidden) {
-const primero = nuevos[0];
-const cuerpo = nuevos.length === 1
-? (primero.nombre_pasajero || 'Pasajero') + ' · ' + Core.fmt.moneda(primero.tarifa) + '\n' + primero.origen + ' → ' + primero.destino
-: 'Hay ' + nuevos.length + ' solicitudes nuevas esperando conductor.';
-lanzarNotificacionSistema('🚗 Nuevo viaje disponible en Conecta', cuerpo, 'pool-' + primero.id_viaje, false);
-}
-}
-}
-S.poolIds = new Set(lista.map((v) => v.id_viaje));
-}
-/* ----------------------------- viaje activo ----------------------------- */
-function construirActivo(v) {
-const enCurso = v.estado === 'EN_CURSO';
-const ruta = crearRuta();
-setText(ruta.o, v.origen);
-setText(ruta.d, v.destino);
-const tel = String(v.telefono_pasajero || '').replace(/[^\d+]/g, '');
-const llamar = tel ? Core.el('a', { class: 'cx-btn cx-btn--soft cx-btn--sm', href: 'tel:' + tel, text: '📞 Llamar' }) : null;
-const destinoMapa = enCurso ? v.destino : v.origen;
-const mapa = Core.el('a', {
-class: 'cx-btn cx-btn--ghost cx-btn--block',
-href: 'google.com' + encodeURIComponent(destinoMapa) + '&travelmode=driving',
-target: '_blank',
-rel: 'noopener',
-text: enCurso ? '🗺️ Navegar al destino' : '🗺️ Navegar al punto de recogida'
-});
-const btnPrincipal = Core.el('button', {
-class: 'cx-btn cx-btn--lg cx-btn--block' + (enCurso ? ' cx-btn--ok' : ''),
-type: 'button',
-text: enCurso ? 'Finalizar viaje' : 'Iniciar viaje'
-});
-const btnCancelar = Core.el('button', { class: 'cx-btn cx-btn--danger cx-btn--lg cx-btn--block', type: 'button', text: 'Cancelar viaje' });
-btnPrincipal.addEventListener('click', () => {
-if (!enCurso) {
-ejecutar(btnPrincipal, async () => {
-const s = cred();
-await API.cambiarEstadoViaje(s.id_conductor, s.pin, v.id_viaje, 'EN_CURSO');
-Core.toast('Viaje iniciado. ¡Buen camino!', 'success');
-});
-return;
-}
-confirmarYEjecutar(btnPrincipal, '¿Finalizar el viaje?', { si: 'Finalizar', no: 'Volver' }, async () => {
-const s = cred();
-await API.cambiarEstadoViaje(s.id_conductor, s.pin, v.id_viaje, 'FINALIZADO');
-Core.toast('Viaje finalizado. Tarifa: ' + Core.fmt.moneda(v.tarifa), 'success', 5000);
-});
-});
-btnCancelar.addEventListener('click', () => {
-confirmarYEjecutar(btnCancelar, '¿Cancelar este viaje? Se avisará al pasajero.', { si: 'Cancelar viaje', no: 'Volver' }, async () => {
-const s = cred();
-await API.cambiarEstadoViaje(s.id_conductor, s.pin, v.id_viaje, 'CANCELADO');
-Core.toast('Viaje cancelado.', 'warn');
-});
-});
-return Core.el('div', { class: 'cx-trip' }, [
-Core.el('div', { class: 'cx-row cx-row--between' }, [
-Core.el('div', { class: 'cx-stack-sm cx-grow' }, [
-Core.el('span', { class: 'cx-badge cx-badge--' + v.estado.toLowerCase(), text: ETIQUETA_VIAJE[v.estado] || v.estado }),
-Core.el('span', { class: 'cx-strong', text: v.nombre_pasajero || 'Pasajero' })
-]),
-llamar
-]),
-ruta.el,
-Core.el('div', { class: 'cx-trip__fare', text: Core.fmt.moneda(v.tarifa) }),
-mapa,
-Core.el('div', { class: 'cx-trip__actions' }, [btnPrincipal, btnCancelar])
-]);
-}
-function renderActivo(v) {
-if (!v) {
-R.secActivo.hidden = true;
-if (S.activoClave) R.activoCont.replaceChildren();
-S.activoClave = '';
-return;
-}
-R.secActivo.hidden = false;
-const clave = v.id_viaje + '|' + v.estado + '|' + (v.telefono_pasajero || '');
-if (clave === S.activoClave) return;
-S.activoClave = clave;
-R.activoCont.replaceChildren(construirActivo(v));
-}
-/* ----------------------------- polling ----------------------------- */
-async function consultar() {
-const s = S.sesion;
-if (!s) return;
-const r = await API.listarViajesConductor(s.id_conductor, s.pin);
-if (S.sesion !== s) return;
-mostrarChipRed(false);
-S.timeoutMs = r.timeout_directo_ms || 30000;
-if (r.server_time) S.skew = Number(r.server_time) - Date.now();
-if (!S.cambiando) pintarEstado(r.estado_conductor);
-renderDirectos(r.directos || []);
-renderActivo(r.activo || null);
-renderPool(r.pool || []);
-}
-function manejarErrorPoll(err, fallos) {
-if (err && err.code === 'CREDENCIALES') {
-cerrarSesionLocal('Tu sesión ya no es válida. Inicia sesión de nuevo.');
-return;
-}
-if (err && err.code === 'DEMASIADOS_INTENTOS') {
-Core.toast(Core.mensajeError(err), 'error');
-}
-if (fallos >= 2) mostrarChipRed(true);
-}
-/* ----------------------------- sesión ----------------------------- */
-function iniciarSesion(conductor, pin) {
-S.sesion = Core.Session.set(ROL, { id_conductor: conductor.id_conductor, pin: pin, perfil: conductor });
-Core.Storage.set('conductor:ultimo_id', conductor.id_conductor);
-pintarPerfil(conductor);
-pintarEstado(conductor.estado);
-mostrarVista('panel');
-poller.start();
-}
-async function refrescarPerfil() {
-const s = S.sesion;
-if (!s) return;
-try {
-const r = await API.loginConductor(s.id_conductor, s.pin);
-if (S.sesion !== s) return;
-pintarPerfil(r.conductor);
-if (!S.cambiando) pintarEstado(r.conductor.estado);
-} catch (err) {
-if (err && err.code === 'CREDENCIALES') cerrarSesionLocal('Tu sesión ya no es válida. Inicia sesión de nuevo.');
-}
-}
-function cerrarSesionLocal(mensaje) {
-if (poller) poller.stop();
-Core.alerta.detener();
-directos.forEach(destruirDirecto);
-directos.clear();
-pool.clear();
-R.listaDirectos.replaceChildren();
-R.listaPool.replaceChildren();
-R.activoCont.replaceChildren();
-R.secDirectos.hidden = true;
-R.secActivo.hidden = true;
-S.sesion = null;
-S.estado = 'DESCONECTADO';
-S.cambiando = false;
-S.directosIds = new Set();
-S.poolIds = null;
-S.activoClave = '';
-Core.Session.clear(ROL);
-mostrarChipRed(false);
-document.title = TITULO_BASE;
-R.loginPin.value = '';
-mostrarVista('login');
-if (mensaje) Core.toast(mensaje, 'warn');
-}
-async function salir() {
-if (S.estado === 'OCUPADO') {
-Core.toast('Termina o cancela tu viaje antes de cerrar sesión.', 'warn');
-return;
-}
-const si = await Core.confirmar('¿Cerrar sesión? Quedarás desconectado.', { si: 'Salir', no: 'Cancelar' });
-if (!si) return;
-const s = S.sesion;
-try {
-await API.cambiarEstadoConductor(s.id_conductor, s.pin, 'DESCONECTADO');
-} catch (err) {
-if (err && err.code === 'VIAJE_ACTIVO') {
-Core.toast(Core.mensajeError(err), 'warn');
-return;
-}
-}
-cerrarSesionLocal();
-}
-/* ----------------------------- eventos de UI ----------------------------- */
-function mostrarErrorLogin(msg) {
-R.loginError.textContent = msg;
-R.loginError.hidden = false;
-}
-async function onLogin(ev) {
-ev.preventDefault();
-const ident = R.loginIdent.value.trim();
-const pin = R.loginPin.value;
-R.loginError.hidden = true;
-if (!ident || !pin) {
-mostrarErrorLogin('Ingresa tu ID o teléfono y tu PIN.');
-return;
-}
-Core.audio.desbloquear();
-pedirPermisoNotificaciones();
-R.btnLogin.disabled = true;
-R.btnLogin.classList.add('is-loading');
-try {
-const r = await API.loginConductor(ident, pin);
-iniciarSesion(r.conductor, pin);
-} catch (err) {
-mostrarErrorLogin(Core.mensajeError(err));
-} finally {
-R.btnLogin.disabled = false;
-R.btnLogin.classList.remove('is-loading');
-}
-}
-async function onCambiarEstado() {
-const s = S.sesion;
-if (!s) return;
-Core.audio.desbloquear();
-const quiere = R.sw.checked ? 'EN_LINEA' : 'DESCONECTADO';
-if (quiere === 'EN_LINEA') pedirPermisoNotificaciones();
-S.cambiando = true;
-R.sw.disabled = true;
-try {
-const r = await API.cambiarEstadoConductor(s.id_conductor, s.pin, quiere);
-S.cambiando = false;
-pintarPerfil(r.conductor);
-pintarEstado(r.conductor.estado);
-if (r.conductor.estado === 'DESCONECTADO') {
-renderDirectos([]);
-renderPool([]);
-Core.toast('Estás desconectado.', 'info');
-} else {
-Core.toast('Estás en línea. ¡Buen servicio!', 'success');
-}
-if (poller) poller.tick();
-} catch (err) {
-S.cambiando = false;
-pintarEstado(S.estado);
-Core.toast(Core.mensajeError(err), 'error');
-}
-}
-async function copiarCodigo() {
-const codigo = R.vinculoCodigo.textContent.trim();
-if (!codigo || codigo.indexOf('-') === 0) return;
-try {
-await navigator.clipboard.writeText(codigo);
-Core.toast('Código copiado: ' + codigo, 'success');
-} catch (err) {
-Core.toast('Tu código es ' + codigo, 'info', 6000);
-}
-}
-function actualizarBotonTema() {
-const noche = Core.theme.efectivo() === 'noche';
-R.btnTema.textContent = noche ? '☀️' : '🌙';
-R.btnTema.setAttribute('aria-label', noche ? 'Cambiar a modo día' : 'Cambiar a modo noche');
-}
-/* ----------------------------- arranque ----------------------------- */
-function init() {
-cargarRefs();
-Core.theme.init();
-actualizarBotonTema();
-Core.registerSW();
-poller = Core.poller(consultar, POLL_ONLINE_MS, { pauseWhenHidden: false, onError: manejarErrorPoll });
-R.btnTema.addEventListener('click', () => { Core.theme.toggle(); actualizarBotonTema(); });
-R.btnSalir.addEventListener('click', salir);
-R.formLogin.addEventListener('submit', onLogin);
-R.sw.addEventListener('change', onCambiarEstado);
-R.btnCopiar.addEventListener('click', copiarCodigo);
-R.btnSonido.addEventListener('click', () => {
-Core.audio.desbloquear();
-pedirPermisoNotificaciones();
-Core.audio.beep(880, 120, 0.2);
-R.avisoSonido.hidden = true;
-});
-document.addEventListener('pointerdown', () => {
-Core.audio.desbloquear();
-R.avisoSonido.hidden = true;
-}, { once: true });
-window.addEventListener('online', () => { if (poller.isRunning()) poller.tick(); });
-const ultimo = Core.Storage.get('conductor:ultimo_id', '');
-if (ultimo) R.loginIdent.value = ultimo;
-const guardada = Core.Session.get(ROL);
-if (guardada && guardada.id_conductor && guardada.pin) {
-S.sesion = guardada;
-if (guardada.perfil) {
-pintarPerfil(guardada.perfil);
-pintarEstado(guardada.perfil.estado || 'DESCONECTADO');
-}
-mostrarVista('panel');
-const ctx = Core.audio.ctx();
-R.avisoSonido.hidden = !(ctx && ctx.state === 'suspended');
-refrescarPerfil();
-poller.start();
-} else {
-mostrarVista('login');
-}
-}
-if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
-else init();
-})();
+    const e = { el: el, ring: ring, ringTxt: ringTxt, nombre: nombre, meta: meta, ruta: ruta, tarifa: tarifa, btnA: btnA, btnR: btnR, cd: null, deadline: 0 };
 
+    btnA.addEventListener('click', () => ejecutar(btnA, async () => {
+      Core.alerta.detener();
+      const s = cred();
+      await API.aceptarViaje(s.id_conductor, s.pin, v.id_viaje);
+      Core.toast('Viaje aceptado. ¡Rumbo al pasajero!', 'success');
+    }));
+    btnR.addEventListener('click', () => ejecutar(btnR, async () => {
+      Core.alerta.detener();
+      const s = cred();
+      await API.rechazarViaje(s.id_conductor, s.pin, v.id_viaje);
+      Core.toast('Viaje rechazado: pasa a otros conductores.', 'info');
+    }));
+    return e;
+  }
+
+  function actualizarDirecto(e, v) {
+    setText(e.nombre, v.nombre_pasajero || 'Pasajero');
+    if (!e.btnA.disabled) setText(e.meta, 'Solicitado a las ' + Core.fmt.hora(v.creado_en));
+    setText(e.ruta.o, v.origen);
+    setText(e.ruta.d, v.destino);
+    setText(e.tarifa, Core.fmt.moneda(v.tarifa));
+    sincronizarCuenta(e, v.segundos_restantes);
+  }
+
+  function destruirDirecto(e) { if (e.cd) e.cd.stop(); }
+
+  function renderDirectos(items) {
+    reconciliar(R.listaDirectos, directos, items, crearDirecto, actualizarDirecto, destruirDirecto);
+    R.secDirectos.hidden = items.length === 0;
+    if (items.length > 0) {
+      if (!Core.alerta.activa()) Core.alerta.iniciar();
+      document.title = '🔔 (' + items.length + ') Viaje para ti';
+
+      items.forEach((v) => {
+        if (!S.directosIds.has(v.id_viaje)) {
+          const cuerpo = (v.nombre_pasajero || 'Pasajero') + ' · ' + Core.fmt.moneda(v.tarifa) + '\n' + v.origen + ' → ' + v.destino;
+          lanzarNotificacionSistema('🔔 ¡Viaje directo para ti!', cuerpo, 'directo-' + v.id_viaje, true);
+        }
+      });
+    } else {
+      Core.alerta.detener();
+      document.title = TITULO_BASE;
+    }
+    S.directosIds = new Set(items.map((v) => v.id_viaje));
+  }
+
+  function crearPool(v) {
+    const nombre = Core.el('span', { class: 'cx-strong' });
+    const meta = Core.el('span', { class: 'cx-small cx-muted' });
+    const ruta = crearRuta();
+    const tarifa = Core.el('div', { class: 'cx-trip__fare' });
+    const btn = Core.el('button', { class: 'cx-btn cx-btn--lg cx-btn--block', type: 'button', text: 'Tomar viaje' });
+    const el = Core.el('li', { class: 'cx-trip', 'data-id': v.id_viaje }, [
+      Core.el('div', { class: 'cx-row cx-row--between' }, [
+        Core.el('div', { class: 'cx-stack-sm cx-grow' }, [nombre, meta]),
+        Core.el('span', { class: 'cx-badge cx-badge--pool_general', text: 'Disponible' })
+      ]),
+      ruta.el,
+      tarifa,
+      Core.el('div', { class: 'cx-trip__actions' }, [btn])
+    ]);
+    btn.addEventListener('click', () => ejecutar(btn, async () => {
+      const s = cred();
+      await API.tomarViaje(s.id_conductor, s.pin, v.id_viaje);
+      Core.toast('¡Viaje tomado! Rumbo al pasajero.', 'success');
+    }));
+    return { el: el, nombre: nombre, meta: meta, ruta: ruta, tarifa: tarifa, btn: btn };
+  }
+
+  function actualizarPool(e, v) {
+    setText(e.nombre, v.nombre_pasajero || 'Pasajero');
+    setText(e.meta, 'Solicitado ' + hace(v.creado_en) + ' · ' + Core.fmt.hora(v.creado_en));
+    setText(e.ruta.o, v.origen);
+    setText(e.ruta.d, v.destino);
+    setText(e.tarifa, Core.fmt.moneda(v.tarifa));
+  }
+
+  function renderPool(items) {
+    const visible = S.estado !== 'OCUPADO';
+    const lista = visible ? items : [];
+    R.secPool.hidden = !visible;
+    reconciliar(R.listaPool, pool, lista, crearPool, actualizarPool);
+    setText(R.poolCount, lista.length);
+    R.poolVacio.hidden = lista.length > 0;
+    setText(R.poolVacio, S.estado === 'DESCONECTADO'
+      ? 'Conéctate para ver los viajes disponibles.'
+      : 'Por ahora no hay viajes disponibles. Te avisaremos cuando llegue uno.');
+
+    if (S.estado !== 'EN_LINEA') { S.poolIds = null; return; }
+    if (S.poolIds) {
+      const nuevos = lista.filter((v) => !S.poolIds.has(v.id_viaje));
+      if (nuevos.length) {
+        Core.audio.beep(660, 160, 0.3);
+        Core.toast(nuevos.length === 1 ? 'Nuevo viaje disponible' : nuevos.length + ' nuevos viajes disponibles', 'info');
+        if (document.hidden) {
+          const primero = nuevos[0];
+          const cuerpo = nuevos.length === 1
+            ? (primero.nombre_pasajero || 'Pasajero') + ' · ' + Core.fmt.moneda(primero.tarifa) + '\n' + primero.origen + ' → ' + primero.destino
+            : 'Hay ' + nuevos.length + ' solicitudes nuevas esperando conductor.';
+          lanzarNotificacionSistema('🚗 Nuevo viaje disponible en Conecta', cuerpo, 'pool-' + primero.id_viaje, false);
+        }
+      }
+    }
+    S.poolIds = new Set(lista.map((v) => v.id_viaje));
+  }
+
+  function construirActivo(v) {
+    const enCurso = v.estado === 'EN_CURSO';
+    const ruta = crearRuta();
+    setText(ruta.o, v.origen);
+    setText(ruta.d, v.destino);
+
+    const tel = String(v.telefono_pasajero || '').replace(/[^\d+]/g, '');
+    const llamar = tel ? Core.el('a', { class: 'cx-btn cx-btn--soft cx-btn--sm', href: 'tel:' + tel, text: '📞 Llamar' }) : null;
+    const destinoMapa = enCurso ? v.destino : v.origen;
+    const mapa = Core.el('a', {
+      class: 'cx-btn cx-btn--ghost cx-btn--block',
+      href: 'https://google.com' + encodeURIComponent(destinoMapa) + '&travelmode=driving',
+      target: '_blank',
+      rel: 'noopener',
+      text: enCurso ? '🗺️ Navegar al destino' : '🗺️ Navegar al punto de recogida'
+    });
+    const btnPrincipal = Core.el('button', {
+      class: 'cx-btn cx-btn--lg cx-btn--block' + (enCurso ? ' cx-btn--ok' : ''),
+      type: 'button',
+      text: enCurso ? 'Finalizar viaje' : 'Iniciar viaje'
+    });
+    const btnCancelar = Core.el('button', { class: 'cx-btn cx-btn--danger cx-btn--lg cx-btn--block', type: 'button', text: 'Cancelar viaje' });
+
+    btnPrincipal.addEventListener('click', () => {
+      if (!enCurso) {
+        ejecutar(btnPrincipal, async () => {
+          const s = cred();
+          await API.cambiarEstadoViaje(s.id_conductor, s.pin, v.id_viaje, 'EN_CURSO');
+          Core.toast('Viaje iniciado. ¡Buen camino!', 'success');
+        });
+        return;
+      }
+      confirmarYEjecutar(btnPrincipal, '¿Finalizar el viaje?', { si: 'Finalizar', no: 'Volver' }, async () => {
+        const s = cred();
+        await API.cambiarEstadoViaje(s.id_conductor, s.pin, v.id_viaje, 'FINALIZADO');
+        Core.toast('Viaje finalizado. Tarifa: ' + Core.fmt.moneda(v.tarifa), 'success', 5000);
+      });
+    });
+
+    btnCancelar.addEventListener('click', () => {
+      confirmarYEjecutar(btnCancelar, '¿Cancelar este viaje? Se avisará al pasajero.', { si: 'Cancelar viaje', no: 'Volver' }, async () => {
+        const s = cred();
+        await API.cambiarEstadoViaje(s.id_conductor, s.pin, v.id_viaje, 'CANCELADO');
+        Core.toast('Viaje cancelado.', 'warn');
+      });
+    });
+
+    return Core.el('div', { class: 'cx-trip' }, [
+      Core.el('div', { class: 'cx-row cx-row--between' }, [
+        Core.el('div', { class: 'cx-stack-sm cx-grow' }, [
+          Core.el('span', { class: 'cx-badge cx-badge--' + v.estado.toLowerCase(), text: ETIQUETA_VIAJE[v.estado] || v.estado }),
+          Core.el('span', { class: 'cx-strong', text: v.nombre_pasajero || 'Pasajero' })
+        ]),
+        llamar
+      ]),
+      ruta.el,
+      Core.el('div', { class: 'cx-trip__fare', text: Core.fmt.moneda(v.tarifa) }),
+      mapa,
+      Core.el('div', { class: 'cx-trip__actions' }, [btnPrincipal, btnCancelar])
+    ]);
+  }
+
+  function renderActivo(v) {
+    if (!v) {
+      R.secActivo.hidden = true;
+      if (S.activoClave) R.activoCont.replaceChildren();
+      S.activoClave = '';
+      return;
+    }
+    R.secActivo.hidden = false;
+    const clave = v.id_viaje + '|' + v.estado + '|' + (v.telefono_pasajero || '');
+    if (clave === S.activoClave) return;
+    S.activoClave = clave;
+    R.activoCont.replaceChildren(construirActivo(v));
