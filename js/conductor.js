@@ -242,15 +242,8 @@
       Core.el('div', { class: 'cx-row cx-row--between' }, [
         Core.el('div', { class: 'cx-stack-sm cx-grow' }, [
           Core.el('span', { class: 'cx-badge cx-badge--pendiente_directo', text: 'Para ti' }),
-          nombre,
-meta
-]),
-ring
-]),
-ruta.el,
-tarifa,
-Core.el('div', { class: 'cx-trip__actions' }, [btnA, btnR])
-]);
+          nombre,meta]),ring]),ruta.el,tarifa,Core.el('div', { class: 'cx-trip__actions' }, [btnA, btnR])
+    ]);
 const e = { el: el, ring: ring, ringTxt: ringTxt, nombre: nombre, meta: meta, ruta: ruta, tarifa: tarifa, btnA: btnA, btnR: btnR, cd: null, deadline: 0 };
 btnA.addEventListener('click', () => ejecutar(btnA, async () => {
 Core.alerta.detener();
