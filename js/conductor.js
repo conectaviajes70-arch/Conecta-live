@@ -202,7 +202,6 @@
       }
     }
   }
-  
   function sincronizarCuenta(e, segundos) {
     if (segundos === null || segundos === undefined) return;
     const total = Math.max(1, Math.round(S.timeoutMs / 1000));
@@ -428,3 +427,202 @@
     if (clave === S.activoClave) return;
     S.activoClave = clave;
     R.activoCont.replaceChildren(construirActivo(v));
+
+}
+async function consultar() {
+const s = S.sesion;
+if (!s) return;
+const r = await API.listarViajesConductor(s.id_conductor, s.pin);
+if (S.sesion !== s) return;
+mostrarChipRed(false);
+S.timeoutMs = r.timeout_directo_ms || 30000;
+if (r.server_time) S.skew = Number(r.server_time) - Date.now();
+if (!S.cambiando) pintarEstado(r.estado_conductor);
+renderDirectos(r.directos || []);
+renderActivo(r.activo || null);
+renderPool(r.pool || []);
+}
+function manejarErrorPoll(err, fallos) {
+if (err && err.code === 'CREDENCIALES') {
+cerrarSesionLocal('Tu sesión ya no es válida. Inicia sesión de nuevo.');
+return;
+}
+if (err && err.code === 'DEMASIADOS_INTENTOS') {
+Core.toast(Core.mensajeError(err), 'error');
+}
+if (fallos >= 2) mostrarChipRed(true);
+}
+function iniciarSesion(conductor, pin) {
+S.sesion = Core.Session.set(ROL, { id_conductor: conductor.id_conductor, pin: pin, perfil: conductor });
+Core.Storage.set('conductor:ultimo_id', conductor.id_conductor);
+pintarPerfil(conductor);
+pintarEstado(conductor.estado);
+mostrarVista('panel');
+poller.start();
+}
+async function refrescarPerfil() {
+const s = S.sesion;
+if (!s) return;
+try {
+const r = await API.loginConductor(s.id_conductor, s.pin);
+if (S.sesion !== s) return;
+pintarPerfil(r.conductor);
+if (!S.cambiando) pintarEstado(r.conductor.estado);
+} catch (err) {
+if (err && err.code === 'CREDENCIALES') cerrarSesionLocal('Tu sesión ya no es válida. Inicia sesión de nuevo.');
+}
+}
+function cerrarSesionLocal(mensaje) {
+if (poller) poller.stop();
+Core.alerta.detener();
+directos.forEach(destruirDirecto);
+directos.clear();
+pool.clear();
+R.listaDirectos.replaceChildren();
+R.listaPool.replaceChildren();
+R.activoCont.replaceChildren();
+R.secDirectos.hidden = true;
+R.secActivo.hidden = true;
+S.sesion = null;
+S.estado = 'DESCONECTADO';
+S.cambiando = false;
+S.directosIds = new Set();
+S.poolIds = null;
+S.activoClave = '';
+Core.Session.clear(ROL);
+mostrarChipRed(false);
+document.title = TITULO_BASE;
+R.loginPin.value = '';
+mostrarVista('login');
+if (mensaje) Core.toast(mensaje, 'warn');
+}
+async function salir() {
+if (S.estado === 'OCUPADO') {
+Core.toast('Termina o cancela tu viaje antes de cerrar sesión.', 'warn');
+return;
+}
+const si = await Core.confirmar('¿Cerrar sesión? Quedarás desconectado.', { si: 'Salir', no: 'Cancelar' });
+if (!si) return;
+const s = S.sesion;
+try {
+await API.cambiarEstadoConductor(s.id_conductor, s.pin, 'DESCONECTADO');
+} catch (err) {
+if (err && err.code === 'VIAJE_ACTIVO') {
+Core.toast(Core.mensajeError(err), 'warn');
+return;
+}
+}
+cerrarSesionLocal();
+}
+function mostrarErrorLogin(msg) {
+R.loginError.textContent = msg;
+R.loginError.hidden = false;
+}
+async function onLogin(ev) {
+ev.preventDefault();
+const ident = R.loginIdent.value.trim();
+const pin = R.loginPin.value;
+R.loginError.hidden = true;
+if (!ident || !pin) {
+mostrarErrorLogin('Ingresa tu ID o teléfono y tu PIN.');
+return;
+}
+Core.audio.desbloquear();
+pedirPermisoNotificaciones();
+R.btnLogin.disabled = true;
+R.btnLogin.classList.add('is-loading');
+try {
+const r = await API.loginConductor(ident, pin);
+iniciarSesion(r.conductor, pin);
+} catch (err) {
+mostrarErrorLogin(Core.mensajeError(err));
+} finally {
+R.btnLogin.disabled = false;
+R.btnLogin.classList.remove('is-loading');
+}
+}
+async function onCambiarEstado() {
+const s = S.sesion;
+if (!s) return;
+Core.audio.desbloquear();
+const quiere = R.sw.checked ? 'EN_LINEA' : 'DESCONECTADO';
+if (quiere === 'EN_LINEA') pedirPermisoNotificaciones();
+S.cambiando = true;
+R.sw.disabled = true;
+try {
+const r = await API.cambiarEstadoConductor(s.id_conductor, s.pin, quiere);
+S.cambiando = false;
+pintarPerfil(r.conductor);
+pintarEstado(r.conductor.estado);
+if (r.conductor.estado === 'DESCONECTADO') {
+renderDirectos([]);
+renderPool([]);
+Core.toast('Estás desconectado.', 'info');
+} else {
+Core.toast('Estás en línea. ¡Buen servicio!', 'success');
+}
+if (poller) poller.tick();
+} catch (err) {
+S.cambiando = false;
+pintarEstado(S.estado);
+Core.toast(Core.mensajeError(err), 'error');
+}
+}
+async function copiarCodigo() {
+const codigo = R.vinculoCodigo.textContent.trim();
+if (!codigo || codigo.indexOf('-') === 0) return;
+try {
+await navigator.clipboard.writeText(codigo);
+Core.toast('Código copiado: ' + codigo, 'success');
+} catch (err) {
+Core.toast('Tu código es ' + codigo, 'info', 6000);
+}
+}
+function actualizarBotonTema() {
+const noche = Core.theme.efectivo() === 'noche';
+R.btnTema.textContent = noche ? '☀️' : '🌙';
+R.btnTema.setAttribute('aria-label', noche ? 'Cambiar a modo día' : 'Cambiar a modo noche');
+}
+function init() {
+cargarRefs();
+Core.theme.init();
+actualizarBotonTema();
+Core.registerSW();
+poller = Core.poller(consultar, POLL_ONLINE_MS, { pauseWhenHidden: false, onError: manejarErrorPoll });
+R.btnTema.addEventListener('click', () => { Core.theme.toggle(); actualizarBotonTema(); });
+R.btnSalir.addEventListener('click', salir);
+R.formLogin.addEventListener('submit', onLogin);
+R.sw.addEventListener('change', onCambiarEstado);
+R.btnCopiar.addEventListener('click', copiarCodigo);
+R.btnSonido.addEventListener('click', () => {
+Core.audio.desbloquear();
+pedirPermisoNotificaciones();
+Core.audio.beep(880, 120, 0.2);
+R.avisoSonido.hidden = true;
+});
+document.addEventListener('pointerdown', () => {
+Core.audio.desbloquear();
+R.avisoSonido.hidden = true;
+}, { once: true });
+window.addEventListener('online', () => { if (poller.isRunning()) poller.tick(); });
+const ultimo = Core.Storage.get('conductor:ultimo_id', '');
+if (ultimo) R.loginIdent.value = ultimo;
+const guardada = Core.Session.get(ROL);
+if (guardada && guardada.id_conductor && guardada.pin) {
+S.sesion = guardada;
+if (guardada.perfil) {
+pintarPerfil(guardada.perfil);
+pintarEstado(guardada.perfil.estado || 'DESCONECTADO');
+}
+mostrarVista('panel');
+const ctx = Core.audio.ctx();
+R.avisoSonido.hidden = !(ctx && ctx.state === 'suspended');
+refrescarPerfil();
+poller.start();
+} else {
+mostrarVista('login');
+}
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+else init();
+})();
