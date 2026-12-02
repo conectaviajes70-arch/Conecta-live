@@ -1,5 +1,19 @@
+
+conductor.js
+100%
 /**
- * Conecta – Interfaz del Conductor (con notificaciones emergentes en segundo plano)
+ * Conecta – Interfaz del Conductor
+ * ---------------------------------------------------------------------------
+ * - Login (ID o teléfono + PIN) con sesión persistente (ConectaCore.Session).
+ * - Switch En línea / Desconectado.
+ * - Polling cada 6 s (En línea / Ocupado) o 15 s (Desconectado). Cada consulta
+ *   actúa también como latido: si se detiene > 45 s, el backend lo marca
+ *   DESCONECTADO.
+ * - Alertas prioritarias (PENDIENTE_DIRECTO): sonido, vibración y cuenta
+ *   regresiva de 30 s con Aceptar / Rechazar.
+ * - Pool general: botón "Tomar viaje" (el backend resuelve la carrera con lock).
+ * - Viaje activo: EN_CAMINO -> EN_CURSO -> FINALIZADO / CANCELADO.
+ * Requiere: core.js y api.js cargados antes.
  */
 (function () {
   'use strict';
@@ -21,52 +35,23 @@
   };
   const ETIQUETA_VIAJE = { EN_CAMINO: 'Rumbo al pasajero', EN_CURSO: 'En curso' };
 
+  /* ----------------------------- estado local ----------------------------- */
   const S = {
-    sesion: null,
+    sesion: null,        // { id_conductor, pin, perfil }
     estado: 'DESCONECTADO',
-    cambiando: false,
+    cambiando: false,    // cambio de estado en curso (switch)
     timeoutMs: 30000,
-    skew: 0,
-    directosIds: new Set(),
-    poolIds: null,
+    skew: 0,             // reloj del servidor - reloj local (ms)
+    poolIds: null,       // ids vistos en el pool (null = aún sin referencia)
     activoClave: '',
     wakeActivado: false
   };
-  const directos = new Map();
+  const directos = new Map(); // id_viaje -> entrada de tarjeta
   const pool = new Map();
   const R = {};
   let poller = null;
 
-  function pedirPermisoNotificaciones() {
-    if (!('Notification' in window)) return;
-    if (Notification.permission === 'default') {
-      Notification.requestPermission().catch(() => {});
-    }
-  }
-
-  function lanzarNotificacionSistema(titulo, cuerpo, tag, urgente) {
-    if (!('Notification' in window) || Notification.permission !== 'granted') return;
-    const opciones = {
-      body: cuerpo,
-      icon: Core.url('assets/icon-192.png'),
-      badge: Core.url('assets/icon-192.png'),
-      tag: tag || 'conecta-viaje',
-      renotify: true,
-      requireInteraction: Boolean(urgente),
-      vibrate: urgente ? [300, 120, 300, 120, 400] :,
-      data: { url: Core.url('conductor/') }
-    };
-    if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.ready.then((reg) => {
-        if (reg && reg.showNotification) reg.showNotification(titulo, opciones);
-      }).catch(() => {
-        try { new Notification(titulo, opciones); } catch (e) {}
-      });
-    } else {
-      try { new Notification(titulo, opciones); } catch (e) {}
-    }
-  }
-
+  /* ------------------------------- helpers ------------------------------- */
   function cargarRefs() {
     const mapa = {
       chipRed: 'chip-red', btnTema: 'btn-tema', btnSalir: 'btn-salir',
@@ -108,6 +93,7 @@
 
   function mostrarChipRed(visible) { R.chipRed.hidden = !visible; }
 
+  /** Ejecuta una acción de botón: bloquea el grupo, muestra spinner y refresca al terminar. */
   async function ejecutar(btn, tarea) {
     if (btn.dataset.ocupado === '1') return;
     const grupo = Array.from(btn.parentNode.querySelectorAll('button'));
@@ -124,6 +110,7 @@
     } finally {
       btn.classList.remove('is-loading');
       btn.dataset.ocupado = '0';
+      // Si tuvo éxito la tarjeta se reemplaza en el próximo refresco: se deja bloqueada para evitar dobles toques.
       if (!ok) grupo.forEach((b, i) => { b.disabled = previos[i]; });
       if (poller) poller.tick();
     }
@@ -134,6 +121,7 @@
     if (si) ejecutar(btn, tarea);
   }
 
+  /** Mantiene una lista de tarjetas sincronizada con los datos sin recrearlas (conserva cuentas regresivas). */
   function reconciliar(listaEl, mapa, items, crear, actualizar, destruir) {
     const vistos = {};
     items.forEach((v, i) => {
@@ -168,6 +156,7 @@
 
   function cred() { return S.sesion; }
 
+  /* ----------------------------- perfil y estado ----------------------------- */
   function pintarPerfil(p) {
     if (!p) return;
     setText(R.saludo, 'Hola, ' + String(p.nombre || 'conductor').split(' ')[0]);
@@ -194,14 +183,14 @@
     setText(R.estadoHint, HINT_ESTADO[est] || '');
     if (poller) poller.setInterval(est === 'DESCONECTADO' ? POLL_OFFLINE_MS : POLL_ONLINE_MS);
     if (est === 'DESCONECTADO') Core.alerta.detener();
-    if (est !== 'DESCONECTADO') {
-      pedirPermisoNotificaciones();
-      if (!S.wakeActivado) {
-        S.wakeActivado = true;
-        Core.keepAwake();
-      }
+    if (est !== 'DESCONECTADO' && !S.wakeActivado) {
+      // Mantiene la pantalla encendida mientras trabaja (el latido depende de que la app siga activa).
+      S.wakeActivado = true;
+      Core.keepAwake();
     }
   }
+
+  /* ----------------------------- alertas directas ----------------------------- */
   function sincronizarCuenta(e, segundos) {
     if (segundos === null || segundos === undefined) return;
     const total = Math.max(1, Math.round(S.timeoutMs / 1000));
@@ -279,20 +268,13 @@
     if (items.length > 0) {
       if (!Core.alerta.activa()) Core.alerta.iniciar();
       document.title = '🔔 (' + items.length + ') Viaje para ti';
-
-      items.forEach((v) => {
-        if (!S.directosIds.has(v.id_viaje)) {
-          const cuerpo = (v.nombre_pasajero || 'Pasajero') + ' · ' + Core.fmt.moneda(v.tarifa) + '\n' + v.origen + ' → ' + v.destino;
-          lanzarNotificacionSistema('🔔 ¡Viaje directo para ti!', cuerpo, 'directo-' + v.id_viaje, true);
-        }
-      });
     } else {
       Core.alerta.detener();
       document.title = TITULO_BASE;
     }
-    S.directosIds = new Set(items.map((v) => v.id_viaje));
   }
 
+  /* ----------------------------- pool general ----------------------------- */
   function crearPool(v) {
     const nombre = Core.el('span', { class: 'cx-strong' });
     const meta = Core.el('span', { class: 'cx-small cx-muted' });
@@ -341,18 +323,12 @@
       if (nuevos.length) {
         Core.audio.beep(660, 160, 0.3);
         Core.toast(nuevos.length === 1 ? 'Nuevo viaje disponible' : nuevos.length + ' nuevos viajes disponibles', 'info');
-        if (document.hidden) {
-          const primero = nuevos[0];
-          const cuerpo = nuevos.length === 1
-            ? (primero.nombre_pasajero || 'Pasajero') + ' · ' + Core.fmt.moneda(primero.tarifa) + '\n' + primero.origen + ' → ' + primero.destino
-            : 'Hay ' + nuevos.length + ' solicitudes nuevas esperando conductor.';
-          lanzarNotificacionSistema('🚗 Nuevo viaje disponible en Conecta', cuerpo, 'pool-' + primero.id_viaje, false);
-        }
       }
     }
     S.poolIds = new Set(lista.map((v) => v.id_viaje));
   }
 
+  /* ----------------------------- viaje activo ----------------------------- */
   function construirActivo(v) {
     const enCurso = v.estado === 'EN_CURSO';
     const ruta = crearRuta();
@@ -364,7 +340,7 @@
     const destinoMapa = enCurso ? v.destino : v.origen;
     const mapa = Core.el('a', {
       class: 'cx-btn cx-btn--ghost cx-btn--block',
-      href: 'https://google.com' + encodeURIComponent(destinoMapa) + '&travelmode=driving',
+      href: 'https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent(destinoMapa) + '&travelmode=driving',
       target: '_blank',
       rel: 'noopener',
       text: enCurso ? '🗺️ Navegar al destino' : '🗺️ Navegar al punto de recogida'
@@ -427,202 +403,220 @@
     if (clave === S.activoClave) return;
     S.activoClave = clave;
     R.activoCont.replaceChildren(construirActivo(v));
+  }
 
-}
-async function consultar() {
-const s = S.sesion;
-if (!s) return;
-const r = await API.listarViajesConductor(s.id_conductor, s.pin);
-if (S.sesion !== s) return;
-mostrarChipRed(false);
-S.timeoutMs = r.timeout_directo_ms || 30000;
-if (r.server_time) S.skew = Number(r.server_time) - Date.now();
-if (!S.cambiando) pintarEstado(r.estado_conductor);
-renderDirectos(r.directos || []);
-renderActivo(r.activo || null);
-renderPool(r.pool || []);
-}
-function manejarErrorPoll(err, fallos) {
-if (err && err.code === 'CREDENCIALES') {
-cerrarSesionLocal('Tu sesión ya no es válida. Inicia sesión de nuevo.');
-return;
-}
-if (err && err.code === 'DEMASIADOS_INTENTOS') {
-Core.toast(Core.mensajeError(err), 'error');
-}
-if (fallos >= 2) mostrarChipRed(true);
-}
-function iniciarSesion(conductor, pin) {
-S.sesion = Core.Session.set(ROL, { id_conductor: conductor.id_conductor, pin: pin, perfil: conductor });
-Core.Storage.set('conductor:ultimo_id', conductor.id_conductor);
-pintarPerfil(conductor);
-pintarEstado(conductor.estado);
-mostrarVista('panel');
-poller.start();
-}
-async function refrescarPerfil() {
-const s = S.sesion;
-if (!s) return;
-try {
-const r = await API.loginConductor(s.id_conductor, s.pin);
-if (S.sesion !== s) return;
-pintarPerfil(r.conductor);
-if (!S.cambiando) pintarEstado(r.conductor.estado);
-} catch (err) {
-if (err && err.code === 'CREDENCIALES') cerrarSesionLocal('Tu sesión ya no es válida. Inicia sesión de nuevo.');
-}
-}
-function cerrarSesionLocal(mensaje) {
-if (poller) poller.stop();
-Core.alerta.detener();
-directos.forEach(destruirDirecto);
-directos.clear();
-pool.clear();
-R.listaDirectos.replaceChildren();
-R.listaPool.replaceChildren();
-R.activoCont.replaceChildren();
-R.secDirectos.hidden = true;
-R.secActivo.hidden = true;
-S.sesion = null;
-S.estado = 'DESCONECTADO';
-S.cambiando = false;
-S.directosIds = new Set();
-S.poolIds = null;
-S.activoClave = '';
-Core.Session.clear(ROL);
-mostrarChipRed(false);
-document.title = TITULO_BASE;
-R.loginPin.value = '';
-mostrarVista('login');
-if (mensaje) Core.toast(mensaje, 'warn');
-}
-async function salir() {
-if (S.estado === 'OCUPADO') {
-Core.toast('Termina o cancela tu viaje antes de cerrar sesión.', 'warn');
-return;
-}
-const si = await Core.confirmar('¿Cerrar sesión? Quedarás desconectado.', { si: 'Salir', no: 'Cancelar' });
-if (!si) return;
-const s = S.sesion;
-try {
-await API.cambiarEstadoConductor(s.id_conductor, s.pin, 'DESCONECTADO');
-} catch (err) {
-if (err && err.code === 'VIAJE_ACTIVO') {
-Core.toast(Core.mensajeError(err), 'warn');
-return;
-}
-}
-cerrarSesionLocal();
-}
-function mostrarErrorLogin(msg) {
-R.loginError.textContent = msg;
-R.loginError.hidden = false;
-}
-async function onLogin(ev) {
-ev.preventDefault();
-const ident = R.loginIdent.value.trim();
-const pin = R.loginPin.value;
-R.loginError.hidden = true;
-if (!ident || !pin) {
-mostrarErrorLogin('Ingresa tu ID o teléfono y tu PIN.');
-return;
-}
-Core.audio.desbloquear();
-pedirPermisoNotificaciones();
-R.btnLogin.disabled = true;
-R.btnLogin.classList.add('is-loading');
-try {
-const r = await API.loginConductor(ident, pin);
-iniciarSesion(r.conductor, pin);
-} catch (err) {
-mostrarErrorLogin(Core.mensajeError(err));
-} finally {
-R.btnLogin.disabled = false;
-R.btnLogin.classList.remove('is-loading');
-}
-}
-async function onCambiarEstado() {
-const s = S.sesion;
-if (!s) return;
-Core.audio.desbloquear();
-const quiere = R.sw.checked ? 'EN_LINEA' : 'DESCONECTADO';
-if (quiere === 'EN_LINEA') pedirPermisoNotificaciones();
-S.cambiando = true;
-R.sw.disabled = true;
-try {
-const r = await API.cambiarEstadoConductor(s.id_conductor, s.pin, quiere);
-S.cambiando = false;
-pintarPerfil(r.conductor);
-pintarEstado(r.conductor.estado);
-if (r.conductor.estado === 'DESCONECTADO') {
-renderDirectos([]);
-renderPool([]);
-Core.toast('Estás desconectado.', 'info');
-} else {
-Core.toast('Estás en línea. ¡Buen servicio!', 'success');
-}
-if (poller) poller.tick();
-} catch (err) {
-S.cambiando = false;
-pintarEstado(S.estado);
-Core.toast(Core.mensajeError(err), 'error');
-}
-}
-async function copiarCodigo() {
-const codigo = R.vinculoCodigo.textContent.trim();
-if (!codigo || codigo.indexOf('-') === 0) return;
-try {
-await navigator.clipboard.writeText(codigo);
-Core.toast('Código copiado: ' + codigo, 'success');
-} catch (err) {
-Core.toast('Tu código es ' + codigo, 'info', 6000);
-}
-}
-function actualizarBotonTema() {
-const noche = Core.theme.efectivo() === 'noche';
-R.btnTema.textContent = noche ? '☀️' : '🌙';
-R.btnTema.setAttribute('aria-label', noche ? 'Cambiar a modo día' : 'Cambiar a modo noche');
-}
-function init() {
-cargarRefs();
-Core.theme.init();
-actualizarBotonTema();
-Core.registerSW();
-poller = Core.poller(consultar, POLL_ONLINE_MS, { pauseWhenHidden: false, onError: manejarErrorPoll });
-R.btnTema.addEventListener('click', () => { Core.theme.toggle(); actualizarBotonTema(); });
-R.btnSalir.addEventListener('click', salir);
-R.formLogin.addEventListener('submit', onLogin);
-R.sw.addEventListener('change', onCambiarEstado);
-R.btnCopiar.addEventListener('click', copiarCodigo);
-R.btnSonido.addEventListener('click', () => {
-Core.audio.desbloquear();
-pedirPermisoNotificaciones();
-Core.audio.beep(880, 120, 0.2);
-R.avisoSonido.hidden = true;
-});
-document.addEventListener('pointerdown', () => {
-Core.audio.desbloquear();
-R.avisoSonido.hidden = true;
-}, { once: true });
-window.addEventListener('online', () => { if (poller.isRunning()) poller.tick(); });
-const ultimo = Core.Storage.get('conductor:ultimo_id', '');
-if (ultimo) R.loginIdent.value = ultimo;
-const guardada = Core.Session.get(ROL);
-if (guardada && guardada.id_conductor && guardada.pin) {
-S.sesion = guardada;
-if (guardada.perfil) {
-pintarPerfil(guardada.perfil);
-pintarEstado(guardada.perfil.estado || 'DESCONECTADO');
-}
-mostrarVista('panel');
-const ctx = Core.audio.ctx();
-R.avisoSonido.hidden = !(ctx && ctx.state === 'suspended');
-refrescarPerfil();
-poller.start();
-} else {
-mostrarVista('login');
-}
-}
-if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
-else init();
+  /* ----------------------------- polling ----------------------------- */
+  async function consultar() {
+    const s = S.sesion;
+    if (!s) return;
+    const r = await API.listarViajesConductor(s.id_conductor, s.pin);
+    if (S.sesion !== s) return; // cerró sesión durante la petición
+
+    mostrarChipRed(false);
+    S.timeoutMs = r.timeout_directo_ms || 30000;
+    if (r.server_time) S.skew = Number(r.server_time) - Date.now();
+    if (!S.cambiando) pintarEstado(r.estado_conductor);
+
+    renderDirectos(r.directos || []);
+    renderActivo(r.activo || null);
+    renderPool(r.pool || []);
+  }
+
+  function manejarErrorPoll(err, fallos) {
+    if (err && err.code === 'CREDENCIALES') {
+      cerrarSesionLocal('Tu sesión ya no es válida. Inicia sesión de nuevo.');
+      return;
+    }
+    if (err && err.code === 'DEMASIADOS_INTENTOS') {
+      Core.toast(Core.mensajeError(err), 'error');
+    }
+    if (fallos >= 2) mostrarChipRed(true);
+  }
+
+  /* ----------------------------- sesión ----------------------------- */
+  function iniciarSesion(conductor, pin) {
+    S.sesion = Core.Session.set(ROL, { id_conductor: conductor.id_conductor, pin: pin, perfil: conductor });
+    Core.Storage.set('conductor:ultimo_id', conductor.id_conductor);
+    pintarPerfil(conductor);
+    pintarEstado(conductor.estado);
+    mostrarVista('panel');
+    poller.start();
+  }
+
+  async function refrescarPerfil() {
+    const s = S.sesion;
+    if (!s) return;
+    try {
+      const r = await API.loginConductor(s.id_conductor, s.pin);
+      if (S.sesion !== s) return;
+      pintarPerfil(r.conductor);
+      if (!S.cambiando) pintarEstado(r.conductor.estado);
+    } catch (err) {
+      if (err && err.code === 'CREDENCIALES') cerrarSesionLocal('Tu sesión ya no es válida. Inicia sesión de nuevo.');
+    }
+  }
+
+  function cerrarSesionLocal(mensaje) {
+    if (poller) poller.stop();
+    Core.alerta.detener();
+    directos.forEach(destruirDirecto);
+    directos.clear();
+    pool.clear();
+    R.listaDirectos.replaceChildren();
+    R.listaPool.replaceChildren();
+    R.activoCont.replaceChildren();
+    R.secDirectos.hidden = true;
+    R.secActivo.hidden = true;
+    S.sesion = null;
+    S.estado = 'DESCONECTADO';
+    S.cambiando = false;
+    S.poolIds = null;
+    S.activoClave = '';
+    Core.Session.clear(ROL);
+    mostrarChipRed(false);
+    document.title = TITULO_BASE;
+    R.loginPin.value = '';
+    mostrarVista('login');
+    if (mensaje) Core.toast(mensaje, 'warn');
+  }
+
+  async function salir() {
+    if (S.estado === 'OCUPADO') {
+      Core.toast('Termina o cancela tu viaje antes de cerrar sesión.', 'warn');
+      return;
+    }
+    const si = await Core.confirmar('¿Cerrar sesión? Quedarás desconectado.', { si: 'Salir', no: 'Cancelar' });
+    if (!si) return;
+    const s = S.sesion;
+    try {
+      await API.cambiarEstadoConductor(s.id_conductor, s.pin, 'DESCONECTADO');
+    } catch (err) {
+      if (err && err.code === 'VIAJE_ACTIVO') {
+        Core.toast(Core.mensajeError(err), 'warn');
+        return;
+      }
+      /* otros errores (red): se cierra igualmente; el backend lo marcará desconectado por falta de latido */
+    }
+    cerrarSesionLocal();
+  }
+
+  /* ----------------------------- eventos de UI ----------------------------- */
+  function mostrarErrorLogin(msg) {
+    R.loginError.textContent = msg;
+    R.loginError.hidden = false;
+  }
+
+  async function onLogin(ev) {
+    ev.preventDefault();
+    const ident = R.loginIdent.value.trim();
+    const pin = R.loginPin.value;
+    R.loginError.hidden = true;
+    if (!ident || !pin) {
+      mostrarErrorLogin('Ingresa tu ID o teléfono y tu PIN.');
+      return;
+    }
+    Core.audio.desbloquear();
+    R.btnLogin.disabled = true;
+    R.btnLogin.classList.add('is-loading');
+    try {
+      const r = await API.loginConductor(ident, pin);
+      iniciarSesion(r.conductor, pin);
+    } catch (err) {
+      mostrarErrorLogin(Core.mensajeError(err));
+    } finally {
+      R.btnLogin.disabled = false;
+      R.btnLogin.classList.remove('is-loading');
+    }
+  }
+
+  async function onCambiarEstado() {
+    const s = S.sesion;
+    if (!s) return;
+    Core.audio.desbloquear();
+    const quiere = R.sw.checked ? 'EN_LINEA' : 'DESCONECTADO';
+    S.cambiando = true;
+    R.sw.disabled = true;
+    try {
+      const r = await API.cambiarEstadoConductor(s.id_conductor, s.pin, quiere);
+      S.cambiando = false;
+      pintarPerfil(r.conductor);
+      pintarEstado(r.conductor.estado);
+      if (r.conductor.estado === 'DESCONECTADO') {
+        renderDirectos([]);
+        renderPool([]);
+        Core.toast('Estás desconectado.', 'info');
+      } else {
+        Core.toast('Estás en línea. ¡Buen servicio!', 'success');
+      }
+      if (poller) poller.tick();
+    } catch (err) {
+      S.cambiando = false;
+      pintarEstado(S.estado);
+      Core.toast(Core.mensajeError(err), 'error');
+    }
+  }
+
+  async function copiarCodigo() {
+    const codigo = R.vinculoCodigo.textContent.trim();
+    if (!codigo || codigo.indexOf('-') === 0) return;
+    try {
+      await navigator.clipboard.writeText(codigo);
+      Core.toast('Código copiado: ' + codigo, 'success');
+    } catch (err) {
+      Core.toast('Tu código es ' + codigo, 'info', 6000);
+    }
+  }
+
+  function actualizarBotonTema() {
+    const noche = Core.theme.efectivo() === 'noche';
+    R.btnTema.textContent = noche ? '☀️' : '🌙';
+    R.btnTema.setAttribute('aria-label', noche ? 'Cambiar a modo día' : 'Cambiar a modo noche');
+  }
+
+  /* ----------------------------- arranque ----------------------------- */
+  function init() {
+    cargarRefs();
+    Core.theme.init();
+    actualizarBotonTema();
+    Core.registerSW();
+
+    poller = Core.poller(consultar, POLL_ONLINE_MS, { pauseWhenHidden: false, onError: manejarErrorPoll });
+
+    R.btnTema.addEventListener('click', () => { Core.theme.toggle(); actualizarBotonTema(); });
+    R.btnSalir.addEventListener('click', salir);
+    R.formLogin.addEventListener('submit', onLogin);
+    R.sw.addEventListener('change', onCambiarEstado);
+    R.btnCopiar.addEventListener('click', copiarCodigo);
+    R.btnSonido.addEventListener('click', () => { Core.audio.desbloquear(); Core.audio.beep(880, 120, 0.2); R.avisoSonido.hidden = true; });
+
+    // El navegador exige un gesto del usuario para reproducir audio: el primer toque lo desbloquea.
+    document.addEventListener('pointerdown', () => {
+      Core.audio.desbloquear();
+      R.avisoSonido.hidden = true;
+    }, { once: true });
+
+    window.addEventListener('online', () => { if (poller.isRunning()) poller.tick(); });
+
+    const ultimo = Core.Storage.get('conductor:ultimo_id', '');
+    if (ultimo) R.loginIdent.value = ultimo;
+
+    const guardada = Core.Session.get(ROL);
+    if (guardada && guardada.id_conductor && guardada.pin) {
+      S.sesion = guardada;
+      if (guardada.perfil) {
+        pintarPerfil(guardada.perfil);
+        pintarEstado(guardada.perfil.estado || 'DESCONECTADO');
+      }
+      mostrarVista('panel');
+      const ctx = Core.audio.ctx();
+      R.avisoSonido.hidden = !(ctx && ctx.state === 'suspended');
+      refrescarPerfil();
+      poller.start();
+    } else {
+      mostrarVista('login');
+    }
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
 })();
