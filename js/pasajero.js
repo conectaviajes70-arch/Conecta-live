@@ -1,454 +1,570 @@
-
 /**
- * Conecta – Lógica de la interfaz del Pasajero
- * Conecta con pasajero/index.html, js/core.js y js/api.js
+ * Conecta – Interfaz del Pasajero
+ * ---------------------------------------------------------------------------
+ * - Lee ?driver_id= de la URL (QR de la tablet) y muestra el conductor.
+ * - Registro rápido / login (teléfono + PIN); la sesión queda en localStorage.
+ * - Crea el viaje: con driver_id válido y conductor en línea nace como
+ *   PENDIENTE_DIRECTO (30 s para responder); sin driver_id (o si el conductor
+ *   no está disponible) nace como POOL_GENERAL. El backend hace el fallback.
+ * - Seguimiento en tiempo real (polling): cuenta regresiva de 30 s, búsqueda en
+ *   el pool, conductor en camino, viaje en curso, finalizado o cancelado.
+ * - Permite cancelar mientras el viaje no esté en curso.
+ * Requiere: core.js y api.js cargados antes.
  */
-(function (global) {
+(function () {
   'use strict';
 
-  var Core = global.ConectaCore;
-  var API = global.ConectaAPI;
-  var $ = Core.$;
+  const Core = window.ConectaCore;
+  const API = window.ConectaAPI;
 
-  var driverId = Core.getParam('driver_id') || '';
-  var modoAcceso = 'registro';
-  var viajeActual = null;
-  var ultimoViajeMostrado = null;
-  var cuentaRegresiva = null;
-  var viajeVistoActivo = false;
+  const ROL = 'pasajero';
+  const POLL_DIRECTO_MS = 3000;
+  const POLL_ACTIVO_MS = 5000;
+  const TITULO_BASE = 'Pasajero – Conecta';
+  const VISTAS = ['cargando', 'acceso', 'solicitud', 'viaje', 'resultado'];
+  const ETIQUETA_CONDUCTOR = { EN_LINEA: 'En línea', OCUPADO: 'Ocupado', DESCONECTADO: 'Desconectado' };
 
-  Core.theme.init();
-  Core.registerSW();
+  /* ----------------------------- estado local ----------------------------- */
+  const S = {
+    sesion: null,         // { id_pasajero, nombre, telefono, pin }
+    modo: 'registro',     // 'registro' | 'login'
+    vista: null,
+    driverId: null,       // ?driver_id= validado
+    driverPerfil: null,   // perfil público del conductor del QR
+    viaje: null,          // viaje activo que se está siguiendo
+    canceloYo: false,
+    timeoutMs: 30000,
+    skew: 0,
+    cd: null,             // cuenta regresiva { deadline, h }
+    claveHistorial: ''
+  };
+  const R = {};
+  let poller = null;
 
-  function actualizarIconoTema() {
-    var btn = $('#btn-tema');
-    if (btn) btn.textContent = Core.theme.efectivo() === 'noche' ? '☀️' : '🌙';
-  }
-  actualizarIconoTema();
-
-  $('#btn-tema').addEventListener('click', function () {
-    Core.theme.toggle();
-    actualizarIconoTema();
-  });
-
-  function actualizarChipRed() {
-    var chip = $('#chip-red');
-    if (!chip) return;
-    if (global.navigator.onLine) {
-      chip.hidden = true;
-    } else {
-      chip.hidden = false;
-      chip.setAttribute('data-state', 'error');
-      chip.textContent = 'Sin conexión';
-    }
-  }
-  global.addEventListener('online', actualizarChipRed);
-  global.addEventListener('offline', actualizarChipRed);
-  actualizarChipRed();
-
-  var VISTAS = ['vista-cargando', 'vista-acceso', 'vista-solicitud', 'vista-viaje', 'vista-resultado'];
-
-  function mostrarVista(id) {
-    VISTAS.forEach(function (v) {
-      var el = $('#' + v);
-      if (el) el.hidden = (v !== id);
-    });
-  }
-
-  function cargarConductorQR() {
-    if (!driverId) return;
-    API.estadoConductor(driverId).then(function (data) {
-      var c = data && data.conductor;
-      if (!c) return;
-      var card = $('#card-conductor');
-      card.hidden = false;
-      $('#c-avatar').textContent = (c.nombre || 'C').charAt(0).toUpperCase();
-      $('#c-nombre').textContent = c.nombre || 'Conductor';
-      $('#c-meta').textContent = [c.auto, c.placas, Core.fmt.estrellas(c.calificacion)].filter(Boolean).join(' · ');
-
-      var badge = $('#c-badge');
-      var nota = $('#c-nota');
-      badge.hidden = false;
-      if (c.estado === 'EN_LINEA') {
-        badge.className = 'cx-badge cx-badge--en_linea';
-        badge.textContent = 'Disponible';
-        nota.hidden = false;
-        nota.textContent = 'Tu solicitud irá directo a este conductor (tiene 30 s para aceptar).';
-      } else {
-        badge.className = 'cx-badge cx-badge--ocupado';
-        badge.textContent = c.estado === 'OCUPADO' ? 'Ocupado' : 'No disponible';
-        nota.hidden = false;
-        nota.textContent = 'Este conductor no está disponible ahora; tu viaje se enviará a otros conductores cercanos.';
-      }
-    }).catch(function () {
-      $('#card-conductor').hidden = true;
-    });
-  }
-
-  function cambiarTabAcceso(modo) {
-    modoAcceso = modo;
-    var esReg = modo === 'registro';
-    $('#tab-registro').setAttribute('aria-selected', esReg ? 'true' : 'false');
-    $('#tab-login').setAttribute('aria-selected', esReg ? 'false' : 'true');
-    $('#campo-nombre').hidden = !esReg;
-    $('#a-pin').setAttribute('autocomplete', esReg ? 'new-password' : 'current-password');
-    $('#a-pin-hint').hidden = !esReg;
-    $('#btn-acceso').textContent = esReg ? 'Crear cuenta y continuar' : 'Entrar';
-    $('#acceso-error').hidden = true;
-  }
-
-  $('#tab-registro').addEventListener('click', function () { cambiarTabAcceso('registro'); });
-  $('#tab-login').addEventListener('click', function () { cambiarTabAcceso('login'); });
-
-  $('#form-acceso').addEventListener('submit', function (e) {
-    e.preventDefault();
-    var errEl = $('#acceso-error');
-    var btn = $('#btn-acceso');
-    errEl.hidden = true;
-
-    var nombre = ($('#a-nombre').value || '').trim();
-    var telefono = ($('#a-telefono').value || '').trim();
-    var pin = $('#a-pin').value || '';
-
-    if (modoAcceso === 'registro' && nombre.length < 2) {
-      errEl.textContent = 'Escribe tu nombre (mínimo 2 caracteres).';
-      errEl.hidden = false;
-      return;
-    }
-    if (telefono.replace(/\D/g, '').length < 8) {
-      errEl.textContent = 'Ingresa un teléfono válido de al menos 8 dígitos.';
-      errEl.hidden = false;
-      return;
-    }
-    if (pin.length < 4) {
-      errEl.textContent = 'El PIN debe tener al menos 4 caracteres.';
-      errEl.hidden = false;
-      return;
-    }
-
-    btn.disabled = true;
-    var prom = modoAcceso === 'registro'
-      ? API.registrarPasajero(nombre, telefono, pin)
-      : API.loginPasajero(telefono, pin);
-
-    prom.then(function (data) {
-      var pas = data.pasajero;
-      Core.Session.set('pasajero', {
-        id_pasajero: pas.id_pasajero,
-        nombre: pas.nombre,
-        telefono: pas.telefono,
-        pin: pin
-      });
-      Core.toast('¡Bienvenido, ' + pas.nombre + '!', 'success');
-      iniciarSesionActiva();
-    }).catch(function (err) {
-      errEl.textContent = Core.mensajeError(err);
-      errEl.hidden = false;
-    }).then(function () {
-      btn.disabled = false;
-    });
-  });
-
-  $('#btn-salir').addEventListener('click', function () {
-    if (viajeActual) {
-      Core.toast('Cancela tu viaje activo antes de cerrar sesión.', 'warn');
-      return;
-    }
-    Core.confirmar('¿Cerrar sesión en este dispositivo?', { si: 'Salir', no: 'Cancelar' }).then(function (ok) {
-      if (!ok) return;
-      poller.stop();
-      detenerCountdown();
-      Core.Session.clear('pasajero');
-      $('#btn-salir').hidden = true;
-      mostrarVista('vista-acceso');
-    });
-  });
-
-  $('#btn-ubicacion').addEventListener('click', function () {
-    var btn = $('#btn-ubicacion');
-    if (!global.navigator.geolocation) {
-      Core.toast('Tu navegador no soporta ubicación automática.', 'warn');
-      return;
-    }
-    btn.disabled = true;
-    btn.textContent = '📍 Obteniendo ubicación…';
-    global.navigator.geolocation.getCurrentPosition(function (pos) {
-      var lat = pos.coords.latitude.toFixed(5);
-      var lng = pos.coords.longitude.toFixed(5);
-      var input = $('#s-origen');
-      if (!input.value.trim()) {
-        input.value = 'Mi ubicación (' + lat + ', ' + lng + ')';
-      } else {
-        input.value = input.value.trim() + ' [' + lat + ', ' + lng + ']';
-      }
-      Core.toast('Ubicación agregada al origen.', 'success');
-      btn.disabled = false;
-      btn.textContent = '📍 Usar mi ubicación';
-    }, function () {
-      Core.toast('No se pudo obtener tu ubicación. Escríbela manualmente.', 'error');
-      btn.disabled = false;
-      btn.textContent = '📍 Usar mi ubicación';
-    }, { enableHighAccuracy: true, timeout: 10000 });
-  });
-  $('#form-viaje').addEventListener('submit', function (e) {
-    e.preventDefault();
-    var ses = Core.Session.get('pasajero');
-    if (!ses) return;
-
-    var errEl = $('#solicitud-error');
-    var btn = $('#btn-solicitar');
-    errEl.hidden = true;
-
-    var origen = ($('#s-origen').value || '').trim();
-    var destino = ($('#s-destino').value || '').trim();
-    var tarifa = Number($('#s-tarifa').value);
-
-    if (origen.length < 3) {
-      errEl.textContent = 'Escribe un origen válido.';
-      errEl.hidden = false;
-      return;
-    }
-    if (destino.length < 3) {
-      errEl.textContent = 'Escribe un destino válido.';
-      errEl.hidden = false;
-      return;
-    }
-    if (!isFinite(tarifa) || tarifa <= 0) {
-      errEl.textContent = 'Ingresa una tarifa mayor a 0.';
-      errEl.hidden = false;
-      return;
-    }
-
-    btn.disabled = true;
-    btn.textContent = 'Solicitando…';
-
-    var payload = {
-      id_pasajero: ses.id_pasajero,
-      pin: ses.pin,
-      origen: origen,
-      destino: destino,
-      tarifa: tarifa
+  /* ------------------------------- helpers ------------------------------- */
+  function cargarRefs() {
+    const mapa = {
+      chipRed: 'chip-red', btnTema: 'btn-tema', btnSalir: 'btn-salir',
+      cardConductor: 'card-conductor', cAvatar: 'c-avatar', cNombre: 'c-nombre', cMeta: 'c-meta', cBadge: 'c-badge', cNota: 'c-nota',
+      tabRegistro: 'tab-registro', tabLogin: 'tab-login', formAcceso: 'form-acceso', campoNombre: 'campo-nombre',
+      aNombre: 'a-nombre', aTelefono: 'a-telefono', aPin: 'a-pin', aPinHint: 'a-pin-hint',
+      accesoError: 'acceso-error', btnAcceso: 'btn-acceso',
+      saludo: 'saludo', formViaje: 'form-viaje', sOrigen: 's-origen', btnUbicacion: 'btn-ubicacion',
+      sDestino: 's-destino', sTarifa: 's-tarifa', solicitudError: 'solicitud-error', btnSolicitar: 'btn-solicitar',
+      secHistorial: 'sec-historial', listaHistorial: 'lista-historial',
+      vBadge: 'v-badge', vRing: 'v-ring', vRingTxt: 'v-ring-txt', vTitulo: 'v-titulo', vTexto: 'v-texto',
+      vConductor: 'v-conductor', vCAvatar: 'v-c-avatar', vCNombre: 'v-c-nombre', vCMeta: 'v-c-meta',
+      vCEstrellas: 'v-c-estrellas', vCLlamar: 'v-c-llamar',
+      vOrigen: 'v-origen', vDestino: 'v-destino', vTarifa: 'v-tarifa', btnCancelar: 'btn-cancelar',
+      rTitulo: 'r-titulo', rTexto: 'r-texto', rOrigen: 'r-origen', rDestino: 'r-destino',
+      rConductor: 'r-conductor', rTarifa: 'r-tarifa', btnNuevo: 'btn-nuevo'
     };
-    if (driverId) payload.driver_id = driverId;
+    Object.keys(mapa).forEach((k) => { R[k] = document.getElementById(mapa[k]); });
+    VISTAS.forEach((v) => { R['vista_' + v] = document.getElementById('vista-' + v); });
+  }
 
-    API.crearViaje(payload).then(function (data) {
-      if (data.motivo_fallback === 'CONDUCTOR_NO_DISPONIBLE') {
-        Core.toast('El conductor no estaba disponible; se envió a todos los conductores.', 'warn', 4500);
-      } else if (data.modo === 'DIRECTO') {
-        Core.toast('Solicitud enviada directo a tu conductor.', 'success');
+  function setText(el, valor) {
+    const t = String(valor == null ? '' : valor);
+    if (el.textContent !== t) el.textContent = t;
+  }
+
+  function iniciales(nombre) {
+    const partes = String(nombre || '').trim().split(/\s+/).filter(Boolean);
+    return ((partes[0] || 'C').charAt(0) + (partes[1] ? partes[1].charAt(0) : '')).toUpperCase();
+  }
+
+  function soloDigitos(x) { return String(x == null ? '' : x).replace(/\D/g, ''); }
+
+  function mostrarError(el, msg) {
+    if (!msg) { el.hidden = true; return; }
+    el.textContent = msg;
+    el.hidden = false;
+  }
+
+  function ocupar(btn, activo) {
+    btn.disabled = activo;
+    btn.classList.toggle('is-loading', activo);
+  }
+
+  function mostrarChipRed(visible) { R.chipRed.hidden = !visible; }
+
+  function mostrarVista(nombre) {
+    S.vista = nombre;
+    VISTAS.forEach((v) => { R['vista_' + v].hidden = v !== nombre; });
+    R.cardConductor.hidden = !(S.driverId && (nombre === 'acceso' || nombre === 'solicitud'));
+    R.btnSalir.hidden = !S.sesion;
+    if (nombre !== 'viaje') document.title = TITULO_BASE;
+  }
+
+  function leerDriverId() {
+    const crudo = (Core.getParam('driver_id') || '').trim();
+    return /^[A-Za-z0-9_\-]{1,40}$/.test(crudo) ? crudo : null;
+  }
+
+  function avisarAceptado() {
+    Core.audio.beep(880, 180, 0.3);
+    setTimeout(() => Core.audio.beep(1175, 220, 0.3), 200);
+    if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+  }
+
+  /* ----------------------------- conductor del QR ----------------------------- */
+  function pintarConductorQR() {
+    if (!S.driverId) { R.cardConductor.hidden = true; return; }
+    const p = S.driverPerfil;
+    setText(R.cAvatar, p ? iniciales(p.nombre) : '🚗');
+    setText(R.cNombre, p ? p.nombre : 'Conductor ' + S.driverId);
+    setText(R.cMeta, p ? [p.auto, p.placas].filter(Boolean).join(' · ') : '');
+    if (p) {
+      R.cBadge.hidden = false;
+      R.cBadge.className = 'cx-badge cx-badge--' + p.estado.toLowerCase();
+      setText(R.cBadge, ETIQUETA_CONDUCTOR[p.estado] || p.estado);
+      if (p.estado !== 'EN_LINEA') {
+        R.cNota.hidden = false;
+        setText(R.cNota, 'Este conductor no está disponible por ahora: tu solicitud se enviará a todos los conductores en línea.');
       } else {
-        Core.toast('Solicitud enviada a conductores cercanos.', 'success');
+        R.cNota.hidden = true;
       }
-      $('#form-viaje').reset();
-      viajeVistoActivo = true;
-      renderViajeActivo(data.viaje, data.timeout_directo_ms || 30000);
-      poller.setInterval(5000);
-      poller.tick();
-    }).catch(function (err) {
-      errEl.textContent = Core.mensajeError(err);
-      errEl.hidden = false;
-    }).then(function () {
-      btn.disabled = false;
-      btn.textContent = 'Solicitar viaje';
+    }
+    R.cardConductor.hidden = !(S.vista === 'acceso' || S.vista === 'solicitud');
+  }
+
+  async function cargarConductorQR() {
+    if (!S.driverId) return;
+    pintarConductorQR();
+    try {
+      const r = await API.estadoConductor(S.driverId);
+      S.driverPerfil = r.conductor;
+      pintarConductorQR();
+    } catch (err) {
+      if (err && err.code === 'CONDUCTOR_NO_ENCONTRADO') {
+        S.driverId = null;
+        S.driverPerfil = null;
+        R.cardConductor.hidden = true;
+        Core.toast('El código QR no corresponde a un conductor válido. Tu viaje se enviará a todos los conductores en línea.', 'warn', 6000);
+      }
+      /* errores de red: se deja la tarjeta mínima; el backend valida igualmente al crear el viaje */
+    }
+  }
+
+  /* ----------------------------- acceso (registro / login) ----------------------------- */
+  function setModo(modo) {
+    S.modo = modo;
+    const registro = modo === 'registro';
+    R.tabRegistro.setAttribute('aria-selected', registro ? 'true' : 'false');
+    R.tabLogin.setAttribute('aria-selected', registro ? 'false' : 'true');
+    R.campoNombre.hidden = !registro;
+    R.aPin.setAttribute('autocomplete', registro ? 'new-password' : 'current-password');
+    R.aPinHint.hidden = !registro;
+    setText(R.btnAcceso, registro ? 'Crear cuenta y continuar' : 'Entrar');
+    mostrarError(R.accesoError, '');
+  }
+
+  async function onAcceso(ev) {
+    ev.preventDefault();
+    mostrarError(R.accesoError, '');
+    const nombre = R.aNombre.value.trim();
+    const telefono = R.aTelefono.value.trim();
+    const pin = R.aPin.value;
+    const digitos = soloDigitos(telefono);
+
+    if (S.modo === 'registro' && nombre.length < 2) { mostrarError(R.accesoError, 'Escribe tu nombre (mínimo 2 caracteres).'); return; }
+    if (digitos.length < 8 || digitos.length > 15) { mostrarError(R.accesoError, 'Ingresa un teléfono válido (8 a 15 dígitos).'); return; }
+    if (S.modo === 'registro' && (pin.length < 4 || pin.length > 32)) { mostrarError(R.accesoError, 'El PIN o contraseña debe tener entre 4 y 32 caracteres.'); return; }
+    if (S.modo === 'login' && !pin) { mostrarError(R.accesoError, 'Ingresa tu PIN o contraseña.'); return; }
+
+    Core.audio.desbloquear();
+    ocupar(R.btnAcceso, true);
+    try {
+      const r = S.modo === 'registro'
+        ? await API.registrarPasajero(nombre, telefono, pin)
+        : await API.loginPasajero(telefono, pin);
+      guardarSesion(r.pasajero, pin);
+      R.aPin.value = '';
+      if (S.modo === 'registro') Core.toast('¡Cuenta creada! Bienvenido, ' + r.pasajero.nombre.split(' ')[0] + '.', 'success');
+      await entrar();
+    } catch (err) {
+      if (err && err.code === 'TELEFONO_EXISTE') setModo('login');
+      mostrarError(R.accesoError, Core.mensajeError(err));
+    } finally {
+      ocupar(R.btnAcceso, false);
+    }
+  }
+
+  function guardarSesion(pasajero, pin) {
+    S.sesion = Core.Session.set(ROL, {
+      id_pasajero: pasajero.id_pasajero,
+      nombre: pasajero.nombre,
+      telefono: pasajero.telefono,
+      pin: pin
     });
-  });
-
-  function detenerCountdown() {
-    if (cuentaRegresiva) {
-      cuentaRegresiva.stop();
-      cuentaRegresiva = null;
-    }
+    Core.Storage.set('pasajero:ultimo_tel', pasajero.telefono);
   }
 
-  function renderViajeActivo(v, timeoutMs) {
-    viajeActual = v;
-    mostrarVista('vista-viaje');
-
-    $('#v-origen').textContent = v.origen;
-    $('#v-destino').textContent = v.destino;
-    $('#v-tarifa').textContent = Core.fmt.moneda(v.tarifa);
-
-    var badge = $('#v-badge');
-    var ring = $('#v-ring');
-    var titulo = $('#v-titulo');
-    var texto = $('#v-texto');
-    var cardCond = $('#v-conductor');
-    var btnCancelar = $('#btn-cancelar');
-
-    badge.className = 'cx-badge cx-badge--' + String(v.estado || '').toLowerCase();
-
-    if (v.estado === 'PENDIENTE_DIRECTO') {
-      badge.textContent = 'Esperando respuesta';
-      titulo.textContent = 'Esperando a tu conductor…';
-      texto.textContent = 'Si no responde en 30 segundos, tu solicitud pasará automáticamente a todos los conductores.';
-      cardCond.hidden = true;
-      btnCancelar.hidden = false;
-
-      ring.hidden = false;
-      var totalSeg = Math.max(1, Math.round((timeoutMs || 30000) / 1000));
-      var segRest = v.segundos_restantes != null ? v.segundos_restantes : totalSeg;
-      var deadline = Date.now() + segRest * 1000;
-
-      detenerCountdown();
-      cuentaRegresiva = Core.countdown(deadline, function (seg) {
-        $('#v-ring-txt').textContent = String(seg);
-        ring.style.setProperty('--p', Math.max(0, Math.min(100, (seg / totalSeg) * 100)) + '%');
-      }, function () {
-        poller.tick();
-      });
-    } else {
-      detenerCountdown();
-      ring.hidden = true;
-
-      if (v.estado === 'POOL_GENERAL') {
-        badge.textContent = 'Buscando conductor';
-        titulo.textContent = 'Buscando conductor disponible…';
-        texto.textContent = 'Tu solicitud es visible para todos los conductores en línea.';
-        cardCond.hidden = true;
-        btnCancelar.hidden = false;
-      } else if (v.estado === 'EN_CAMINO') {
-        badge.textContent = 'Conductor en camino';
-        titulo.textContent = '¡Tu conductor va en camino!';
-        texto.textContent = 'Prepárate en el punto de origen.';
-        btnCancelar.hidden = false;
-        mostrarConductorAsignado(v.conductor);
-      } else if (v.estado === 'EN_CURSO') {
-        badge.textContent = 'Viaje en curso';
-        titulo.textContent = 'Viaje en curso';
-        texto.textContent = 'Disfruta tu trayecto hacia el destino.';
-        btnCancelar.hidden = true;
-        mostrarConductorAsignado(v.conductor);
+  /** Muestra la pantalla correcta según el estado real del servidor (¿hay viaje activo?). */
+  async function entrar() {
+    setText(R.saludo, 'Hola, ' + String(S.sesion.nombre || '').split(' ')[0]);
+    mostrarVista('cargando');
+    try {
+      await refrescar();
+    } catch (err) {
+      if (err && err.code === 'CREDENCIALES') {
+        cerrarLocal('Tu sesión ya no es válida. Inicia sesión de nuevo.');
+        return;
       }
+      mostrarChipRed(true);
+      if (S.vista === 'cargando') mostrarVista('solicitud');
     }
   }
 
-  function mostrarConductorAsignado(c) {
-    var cardCond = $('#v-conductor');
-    if (!c) {
-      cardCond.hidden = true;
+  function cerrarLocal(mensaje) {
+    if (poller) poller.stop();
+    detenerCuenta();
+    S.sesion = null;
+    S.viaje = null;
+    S.canceloYo = false;
+    S.claveHistorial = '';
+    Core.Session.clear(ROL);
+    mostrarChipRed(false);
+    R.listaHistorial.replaceChildren();
+    R.secHistorial.hidden = true;
+    R.aPin.value = '';
+    const ultimo = Core.Storage.get('pasajero:ultimo_tel', '');
+    if (ultimo) R.aTelefono.value = ultimo;
+    setModo(ultimo ? 'login' : 'registro');
+    mostrarVista('acceso');
+    if (mensaje) Core.toast(mensaje, 'warn');
+  }
+
+  async function salir() {
+    const aviso = S.viaje
+      ? 'Tienes un viaje en proceso. Puedes volver a entrar con tu teléfono y PIN para seguirlo. ¿Cerrar sesión?'
+      : '¿Cerrar sesión en este dispositivo?';
+    const si = await Core.confirmar(aviso, { si: 'Salir', no: 'Cancelar' });
+    if (si) cerrarLocal();
+  }
+
+  /* ----------------------------- solicitud de viaje ----------------------------- */
+  async function onSolicitar(ev) {
+    ev.preventDefault();
+    mostrarError(R.solicitudError, '');
+    const origen = R.sOrigen.value.trim();
+    const destino = R.sDestino.value.trim();
+    const tarifa = parseFloat(String(R.sTarifa.value).replace(',', '.'));
+
+    if (origen.length < 3) { mostrarError(R.solicitudError, 'Indica tu origen (mínimo 3 caracteres).'); return; }
+    if (destino.length < 3) { mostrarError(R.solicitudError, 'Indica tu destino (mínimo 3 caracteres).'); return; }
+    if (!isFinite(tarifa) || tarifa <= 0 || tarifa > 100000) { mostrarError(R.solicitudError, 'Ingresa una tarifa válida.'); return; }
+
+    Core.audio.desbloquear();
+    ocupar(R.btnSolicitar, true);
+    try {
+      const s = S.sesion;
+      const datos = { id_pasajero: s.id_pasajero, pin: s.pin, origen: origen, destino: destino, tarifa: tarifa };
+      if (S.driverId) datos.driver_id = S.driverId; // sin driver_id => POOL_GENERAL
+      const r = await API.crearViaje(datos);
+
+      S.timeoutMs = r.timeout_directo_ms || 30000;
+      if (r.server_time) S.skew = Number(r.server_time) - Date.now();
+      S.viaje = null;
+      S.canceloYo = false;
+
+      if (r.modo === 'POOL' && S.driverId && r.motivo_fallback) {
+        Core.toast('El conductor no está disponible: enviamos tu solicitud a todos los conductores en línea.', 'info', 5000);
+      }
+      seguimiento(r.viaje);
+      if (!poller.isRunning()) poller.start(false);
+    } catch (err) {
+      if (err && err.code === 'VIAJE_ACTIVO') {
+        Core.toast(Core.mensajeError(err), 'warn');
+        entrar();
+      } else if (err && err.code === 'CREDENCIALES') {
+        cerrarLocal('Tu sesión ya no es válida. Inicia sesión de nuevo.');
+      } else {
+        mostrarError(R.solicitudError, Core.mensajeError(err));
+      }
+    } finally {
+      ocupar(R.btnSolicitar, false);
+    }
+  }
+
+  function usarUbicacion() {
+    if (!navigator.geolocation) {
+      Core.toast('Tu navegador no permite obtener la ubicación.', 'warn');
       return;
     }
-    cardCond.hidden = false;
-    $('#v-c-avatar').textContent = (c.nombre || 'C').charAt(0).toUpperCase();
-    $('#v-c-nombre').textContent = c.nombre || 'Conductor';
-    $('#v-c-meta').textContent = [c.auto, c.placas].filter(Boolean).join(' · ');
-    $('#v-c-estrellas').textContent = Core.fmt.estrellas(c.calificacion);
+    ocupar(R.btnUbicacion, true);
+    navigator.geolocation.getCurrentPosition((pos) => {
+      ocupar(R.btnUbicacion, false);
+      R.sOrigen.value = pos.coords.latitude.toFixed(5) + ', ' + pos.coords.longitude.toFixed(5);
+      Core.toast('Ubicación agregada. Puedes cambiarla o añadir una referencia.', 'success');
+    }, (err) => {
+      ocupar(R.btnUbicacion, false);
+      Core.toast(err && err.code === 1
+        ? 'Permiso de ubicación denegado. Escribe tu origen manualmente.'
+        : 'No se pudo obtener tu ubicación. Escribe tu origen manualmente.', 'warn');
+    }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 });
+  }
 
-    var btnLlamar = $('#v-c-llamar');
-    if (c.telefono) {
-      btnLlamar.hidden = false;
-      btnLlamar.href = 'tel:' + String(c.telefono).replace(/\s+/g, '');
+  function pintarHistorial(historial) {
+    const items = (historial || []).filter((v) => v.estado === 'FINALIZADO' || v.estado === 'CANCELADO').slice(0, 5);
+    const clave = items.map((v) => v.id_viaje + ':' + v.estado).join('|');
+    if (clave === S.claveHistorial) return;
+    S.claveHistorial = clave;
+    R.listaHistorial.replaceChildren();
+    items.forEach((v) => {
+      R.listaHistorial.appendChild(Core.el('li', { class: 'cx-card cx-card--flat cx-stack-sm' }, [
+        Core.el('div', { class: 'cx-row cx-row--between' }, [
+          Core.el('span', { class: 'cx-badge cx-badge--' + v.estado.toLowerCase(), text: v.estado === 'FINALIZADO' ? 'Finalizado' : 'Cancelado' }),
+          Core.el('span', { class: 'cx-small cx-muted', text: Core.fmt.fechaHora(v.creado_en) })
+        ]),
+        Core.el('span', { class: 'cx-strong', text: v.origen + ' → ' + v.destino }),
+        Core.el('span', { class: 'cx-small cx-muted', text: Core.fmt.moneda(v.tarifa) })
+      ]));
+    });
+    R.secHistorial.hidden = items.length === 0;
+  }
+
+  /* ----------------------------- seguimiento del viaje ----------------------------- */
+  function detenerCuenta() {
+    if (S.cd) { S.cd.h.stop(); S.cd = null; }
+  }
+
+  function sincronizarCuenta(segundos) {
+    const total = Math.max(1, Math.round(S.timeoutMs / 1000));
+    const nuevo = Date.now() + Number(segundos) * 1000;
+    if (S.cd && Math.abs(nuevo - S.cd.deadline) <= 1500) return;
+    detenerCuenta();
+    const cd = { deadline: nuevo, h: null };
+    S.cd = cd;
+    cd.h = Core.countdown(nuevo, (s) => {
+      setText(R.vRingTxt, s);
+      R.vRing.style.setProperty('--p', Math.max(0, Math.min(100, (s / total) * 100)).toFixed(1));
+    }, () => {
+      // Se agotaron los 30 s: el backend lo pasa al pool en la siguiente consulta.
+      if (S.viaje && S.viaje.estado === 'PENDIENTE_DIRECTO') setText(R.vTexto, 'El conductor no respondió. Buscando con otros conductores…');
+      if (poller && poller.isRunning()) poller.tick();
+    });
+  }
+
+  function pintarRuta(v) {
+    setText(R.vOrigen, v.origen);
+    setText(R.vDestino, v.destino);
+    setText(R.vTarifa, Core.fmt.moneda(v.tarifa));
+  }
+
+  function pintarConductorViaje(c) {
+    if (!c) { R.vConductor.hidden = true; return; }
+    R.vConductor.hidden = false;
+    setText(R.vCAvatar, iniciales(c.nombre));
+    setText(R.vCNombre, c.nombre);
+    setText(R.vCMeta, [c.auto, c.placas].filter(Boolean).join(' · '));
+    setText(R.vCEstrellas, Core.fmt.estrellas(c.calificacion));
+    const tel = String(c.telefono || '').replace(/[^\d+]/g, '');
+    if (tel) {
+      R.vCLlamar.setAttribute('href', 'tel:' + tel);
+      R.vCLlamar.hidden = false;
     } else {
-      btnLlamar.hidden = true;
+      R.vCLlamar.hidden = true;
     }
   }
 
-  $('#btn-cancelar').addEventListener('click', function () {
-    if (!viajeActual) return;
-    var ses = Core.Session.get('pasajero');
-    if (!ses) return;
+  function seguimiento(v) {
+    const previo = S.viaje ? S.viaje.estado : null;
+    S.viaje = v;
+    mostrarVista('viaje');
+    pintarRuta(v);
 
-    Core.confirmar('¿Seguro que deseas cancelar este viaje?', { si: 'Sí, cancelar', no: 'Volver' }).then(function (ok) {
-      if (!ok) return;
-      var btn = $('#btn-cancelar');
-      btn.disabled = true;
-      API.cancelarViajePasajero(ses.id_pasajero, ses.pin, viajeActual.id_viaje).then(function (data) {
-        detenerCountdown();
-        viajeActual = null;
-        viajeVistoActivo = false;
-        Core.toast('Viaje cancelado.', 'info');
-        mostrarResultado(data.viaje);
-        poller.setInterval(12000);
-      }).catch(function (err) {
-        Core.toast(Core.mensajeError(err), 'error');
-      }).then(function () {
-        btn.disabled = false;
-      });
-    });
-  });
+    const directo = v.estado === 'PENDIENTE_DIRECTO';
+    R.vRing.hidden = !directo;
+    R.btnCancelar.hidden = v.estado === 'EN_CURSO';
+    R.vBadge.className = 'cx-badge cx-badge--' + v.estado.toLowerCase();
+    if (!directo) detenerCuenta();
+    if (poller) poller.setInterval(directo ? POLL_DIRECTO_MS : POLL_ACTIVO_MS);
+
+    switch (v.estado) {
+      case 'PENDIENTE_DIRECTO': {
+        const nombre = S.driverPerfil && S.driverPerfil.id_conductor === v.id_conductor_preferido ? S.driverPerfil.nombre : 'el conductor';
+        setText(R.vBadge, 'Esperando al conductor');
+        setText(R.vTitulo, 'Esperando respuesta');
+        setText(R.vTexto, 'Enviamos tu solicitud a ' + nombre + '. Si no responde en ' + Math.round(S.timeoutMs / 1000) +
+          ' segundos, la enviaremos a otros conductores en línea.');
+        pintarConductorViaje(null);
+        sincronizarCuenta(v.segundos_restantes == null ? Math.round(S.timeoutMs / 1000) : v.segundos_restantes);
+        document.title = '⏳ Esperando conductor';
+        break;
+      }
+      case 'POOL_GENERAL':
+        setText(R.vBadge, 'Buscando conductor');
+        setText(R.vTitulo, 'Buscando conductor…');
+        setText(R.vTexto, previo === 'PENDIENTE_DIRECTO'
+          ? 'El conductor no respondió. Tu solicitud ya está visible para todos los conductores en línea.'
+          : 'Tu solicitud está visible para los conductores en línea. Te avisaremos en cuanto alguien la acepte.');
+        pintarConductorViaje(null);
+        if (previo === 'PENDIENTE_DIRECTO') Core.toast('El conductor no respondió. Buscamos con otros conductores.', 'info', 4500);
+        document.title = '🔎 Buscando conductor';
+        break;
+      case 'EN_CAMINO':
+        setText(R.vBadge, 'Conductor en camino');
+        setText(R.vTitulo, '¡Tu conductor va en camino!');
+        setText(R.vTexto, 'Prepárate en tu punto de recogida. Puedes llamarlo si necesitas darle indicaciones.');
+        pintarConductorViaje(v.conductor);
+        if (previo === 'PENDIENTE_DIRECTO' || previo === 'POOL_GENERAL') {
+          avisarAceptado();
+          Core.toast('¡' + (v.conductor ? v.conductor.nombre : 'Un conductor') + ' aceptó tu viaje!', 'success', 5000);
+        }
+        document.title = '🚗 Conductor en camino';
+        break;
+      case 'EN_CURSO':
+        setText(R.vBadge, 'Viaje en curso');
+        setText(R.vTitulo, 'Viaje en curso');
+        setText(R.vTexto, 'Disfruta tu trayecto. Te avisaremos al llegar.');
+        pintarConductorViaje(v.conductor);
+        document.title = '🛣️ Viaje en curso';
+        break;
+      default:
+        break;
+    }
+  }
 
   function mostrarResultado(v) {
-    ultimoViajeMostrado = v.id_viaje;
-    mostrarVista('vista-resultado');
-    var terminado = v.estado === 'FINALIZADO';
-    $('#r-titulo').textContent = terminado ? '¡Viaje finalizado!' : 'Viaje cancelado';
-    $('#r-texto').textContent = terminado
-      ? 'Gracias por viajar con Conecta.'
-      : 'La solicitud fue cancelada.';
-    $('#r-origen').textContent = v.origen;
-    $('#r-destino').textContent = v.destino;
-    $('#r-tarifa').textContent = Core.fmt.moneda(v.tarifa);
-    $('#r-conductor').textContent = v.conductor ? ('Conductor: ' + v.conductor.nombre) : 'Sin conductor asignado';
+    const previo = S.viaje ? S.viaje.estado : null;
+    const cancelaste = S.canceloYo;
+    detenerCuenta();
+    if (poller) poller.stop();
+    S.viaje = null;
+    S.canceloYo = false;
+
+    if (v.estado === 'FINALIZADO') {
+      setText(R.rTitulo, '✅ ¡Llegaste a tu destino!');
+      setText(R.rTexto, 'Gracias por viajar con Conecta.');
+    } else if (cancelaste) {
+      setText(R.rTitulo, 'Viaje cancelado');
+      setText(R.rTexto, 'Cancelaste tu solicitud. Puedes pedir otro viaje cuando quieras.');
+    } else if (previo === 'EN_CAMINO' || previo === 'EN_CURSO') {
+      setText(R.rTitulo, 'El conductor canceló el viaje');
+      setText(R.rTexto, 'Lamentamos el inconveniente. Puedes pedir otro viaje ahora.');
+    } else {
+      setText(R.rTitulo, 'No encontramos conductor');
+      setText(R.rTexto, 'Ningún conductor tomó tu solicitud a tiempo. Intenta de nuevo.');
+    }
+    setText(R.rOrigen, v.origen);
+    setText(R.rDestino, v.destino);
+    setText(R.rTarifa, Core.fmt.moneda(v.tarifa));
+    setText(R.rConductor, v.conductor && v.estado === 'FINALIZADO' ? 'Conductor: ' + v.conductor.nombre : '');
+    mostrarVista('resultado');
   }
 
-  $('#btn-nuevo').addEventListener('click', function () {
-    mostrarVista('vista-solicitud');
-    poller.tick();
-  });
+  async function refrescar() {
+    const s = S.sesion;
+    if (!s) return null;
+    const r = await API.listarViajesPasajero(s.id_pasajero, s.pin);
+    if (S.sesion !== s) return null; // cerró sesión durante la petición
 
-  function renderHistorial(lista) {
-    var sec = $('#sec-historial');
-    var ul = $('#lista-historial');
-    var cerrados = (lista || []).filter(function (v) {
-      return v.estado === 'FINALIZADO' || v.estado === 'CANCELADO';
-    });
-    if (!cerrados.length) {
-      sec.hidden = true;
+    mostrarChipRed(false);
+    S.timeoutMs = r.timeout_directo_ms || S.timeoutMs;
+    if (r.server_time) S.skew = Number(r.server_time) - Date.now();
+    pintarHistorial(r.historial);
+
+    if (r.activo) {
+      seguimiento(r.activo);
+      if (!poller.isRunning()) poller.start(false);
+      return r;
+    }
+    if (poller.isRunning()) poller.stop();
+    if (S.viaje) {
+      const fin = (r.ultimo && r.ultimo.id_viaje === S.viaje.id_viaje)
+        ? r.ultimo
+        : Object.assign({}, S.viaje, { estado: 'CANCELADO' });
+      mostrarResultado(fin);
+    } else if (S.vista === 'cargando' || S.vista === 'acceso') {
+      mostrarVista('solicitud');
+    }
+    return r;
+  }
+
+  function manejarErrorPoll(err, fallos) {
+    if (err && err.code === 'CREDENCIALES') {
+      cerrarLocal('Tu sesión ya no es válida. Inicia sesión de nuevo.');
       return;
     }
-    sec.hidden = false;
-    ul.innerHTML = '';
-    cerrados.slice(0, 5).forEach(function (v) {
-      var li = Core.el('li', { class: 'cx-card cx-card--soft cx-stack-sm' }, [
-        Core.el('div', { class: 'cx-row cx-row--between' }, [
-          Core.el('span', { class: 'cx-small cx-muted', text: Core.fmt.fechaHora(v.creado_en) }),
-          Core.el('span', { class: 'cx-strong', text: Core.fmt.moneda(v.tarifa) })
-        ]),
-        Core.el('div', { class: 'cx-small', text: v.origen + ' → ' + v.destino }),
-        Core.el('div', { class: 'cx-small cx-muted', text: v.estado === 'FINALIZADO' ? 'Finalizado' : 'Cancelado' })
-      ]);
-      ul.appendChild(li);
-    });
+    if (fallos >= 2) mostrarChipRed(true);
   }
 
-  var poller = Core.poller(function () {
-    var ses = Core.Session.get('pasajero');
-    if (!ses) return;
-    return API.listarViajesPasajero(ses.id_pasajero, ses.pin).then(function (data) {
-      if (data.activo) {
-        viajeVistoActivo = true;
-        poller.setInterval(5000);
-        renderViajeActivo(data.activo, data.timeout_directo_ms || 30000);
-      } else {
-        detenerCountdown();
-        var recienCerrado = viajeVistoActivo && data.ultimo && data.ultimo.id_viaje !== ultimoViajeMostrado;
-        viajeActual = null;
-        viajeVistoActivo = false;
-        poller.setInterval(12000);
-
-        if (recienCerrado) {
-          mostrarResultado(data.ultimo);
-        } else if ($('#vista-resultado').hidden) {
-          mostrarVista('vista-solicitud');
-        }
-        renderHistorial(data.historial);
+  async function onCancelar() {
+    if (!S.viaje) return;
+    const si = await Core.confirmar('¿Cancelar tu viaje?', { si: 'Cancelar viaje', no: 'Volver' });
+    if (!si || !S.viaje) return;
+    const s = S.sesion;
+    const id = S.viaje.id_viaje;
+    ocupar(R.btnCancelar, true);
+    S.canceloYo = true;
+    try {
+      await API.cancelarViajePasajero(s.id_pasajero, s.pin, id);
+      Core.toast('Viaje cancelado.', 'warn');
+      await refrescar();
+    } catch (err) {
+      S.canceloYo = false;
+      Core.toast(Core.mensajeError(err), 'error');
+      if (err && (err.code === 'TRANSICION_INVALIDA' || err.code === 'VIAJE_NO_ENCONTRADO')) {
+        try { await refrescar(); } catch (e2) { /* se reintentará en el siguiente ciclo */ }
       }
-    });
-  }, 6000);
-
-  function iniciarSesionActiva() {
-    var ses = Core.Session.get('pasajero');
-    if (!ses) {
-      $('#btn-salir').hidden = true;
-      mostrarVista('vista-acceso');
-      return;
+    } finally {
+      ocupar(R.btnCancelar, false);
     }
-    $('#btn-salir').hidden = false;
-    $('#saludo').textContent = 'Hola, ' + ses.nombre;
-    mostrarVista('vista-cargando');
-    poller.start(true);
   }
 
-  cargarConductorQR();
-  iniciarSesionActiva();
-})(window);
+  function nuevoViaje() {
+    R.sOrigen.value = '';
+    R.sDestino.value = '';
+    mostrarError(R.solicitudError, '');
+    mostrarVista('solicitud');
+    pintarConductorQR();
+    if (S.driverId) cargarConductorQR(); // refresca disponibilidad del conductor del QR
+  }
+
+  /* ----------------------------- arranque ----------------------------- */
+  function actualizarBotonTema() {
+    const noche = Core.theme.efectivo() === 'noche';
+    R.btnTema.textContent = noche ? '☀️' : '🌙';
+    R.btnTema.setAttribute('aria-label', noche ? 'Cambiar a modo día' : 'Cambiar a modo noche');
+  }
+
+  function init() {
+    cargarRefs();
+    Core.theme.init();
+    actualizarBotonTema();
+    Core.registerSW();
+
+    poller = Core.poller(refrescar, POLL_ACTIVO_MS, { onError: manejarErrorPoll });
+
+    R.btnTema.addEventListener('click', () => { Core.theme.toggle(); actualizarBotonTema(); });
+    R.btnSalir.addEventListener('click', salir);
+    R.tabRegistro.addEventListener('click', () => setModo('registro'));
+    R.tabLogin.addEventListener('click', () => setModo('login'));
+    R.formAcceso.addEventListener('submit', onAcceso);
+    R.formViaje.addEventListener('submit', onSolicitar);
+    R.btnUbicacion.addEventListener('click', usarUbicacion);
+    R.btnCancelar.addEventListener('click', onCancelar);
+    R.btnNuevo.addEventListener('click', nuevoViaje);
+    window.addEventListener('online', () => { if (poller.isRunning()) poller.tick(); });
+
+    S.driverId = leerDriverId(); // ?driver_id= (QR de la tablet)
+    cargarConductorQR();
+
+    const ultimoTel = Core.Storage.get('pasajero:ultimo_tel', '');
+    if (ultimoTel) R.aTelefono.value = ultimoTel;
+
+    const guardada = Core.Session.get(ROL);
+    if (guardada && guardada.id_pasajero && guardada.pin) {
+      S.sesion = guardada;
+      entrar();
+    } else {
+      setModo(ultimoTel ? 'login' : 'registro');
+      mostrarVista('acceso');
+    }
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();
+
