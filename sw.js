@@ -15,7 +15,7 @@ sw.js
  */
 'use strict';
 
-const VERSION = 'v1.0.0';
+const VERSION = 'v1.4.0';
 const PREFIX = 'conecta-';
 const STATIC_CACHE = PREFIX + 'static-' + VERSION;
 const PAGES_CACHE = PREFIX + 'pages-' + VERSION;
