@@ -202,6 +202,7 @@
       }
     }
   }
+  
   function sincronizarCuenta(e, segundos) {
     if (segundos === null || segundos === undefined) return;
     const total = Math.max(1, Math.round(S.timeoutMs / 1000));
